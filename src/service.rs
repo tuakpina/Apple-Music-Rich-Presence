@@ -1,5 +1,15 @@
 use anyhow::{Context, Result};
+use serde::Serialize;
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceStatusInfo {
+    pub platform: &'static str,
+    pub installed: bool,
+    pub running: bool,
+    pub detail: String,
+    pub log_path: Option<String>,
+}
 
 #[cfg(target_os = "macos")]
 pub const SERVICE_LABEL: &str = "com.tuakpina.apple-music-rpc";
@@ -17,7 +27,12 @@ pub fn uninstall() -> Result<()> {
 }
 
 pub fn status() -> Result<String> {
-    status_for_os()
+    let info = status_info()?;
+    Ok(info.detail)
+}
+
+pub fn status_info() -> Result<ServiceStatusInfo> {
+    status_info_for_os()
 }
 
 #[cfg(target_os = "macos")]
@@ -129,17 +144,18 @@ fn uninstall_for_os() -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn status_for_os() -> Result<String> {
+fn status_info_for_os() -> Result<ServiceStatusInfo> {
     use std::process::Command;
 
     let plist = plist_path()?;
+    let log = log_path()?;
     let installed = plist.exists();
     let out = Command::new("launchctl")
         .args(["list", SERVICE_LABEL])
         .output();
     let running = out.map(|o| o.status.success()).unwrap_or(false);
 
-    Ok(format!(
+    let detail = format!(
         "Platform: macOS (launchd)\nPlist: {} ({})\nStatus: {}",
         plist.display(),
         if installed {
@@ -152,7 +168,15 @@ fn status_for_os() -> Result<String> {
         } else {
             "stopped"
         }
-    ))
+    );
+
+    Ok(ServiceStatusInfo {
+        platform: "macOS (launchd)",
+        installed,
+        running,
+        detail,
+        log_path: Some(log.display().to_string()),
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -264,7 +288,7 @@ fn uninstall_for_os() -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn status_for_os() -> Result<String> {
+fn status_info_for_os() -> Result<ServiceStatusInfo> {
     use std::process::Command;
 
     let unit = unit_path()?;
@@ -276,8 +300,9 @@ fn status_for_os() -> Result<String> {
         Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         Err(_) => "unknown".to_string(),
     };
+    let running = state == "active";
 
-    Ok(format!(
+    let detail = format!(
         "Platform: Linux (systemd --user)\nUnit: {} ({})\nStatus: {}",
         unit.display(),
         if installed {
@@ -286,7 +311,15 @@ fn status_for_os() -> Result<String> {
             "not installed"
         },
         if state.is_empty() { "inactive" } else { &state }
-    ))
+    );
+
+    Ok(ServiceStatusInfo {
+        platform: "Linux (systemd --user)",
+        installed,
+        running,
+        detail,
+        log_path: None,
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -362,7 +395,7 @@ fn uninstall_for_os() -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn status_for_os() -> Result<String> {
+fn status_info_for_os() -> Result<ServiceStatusInfo> {
     use winreg::enums::*;
     use winreg::RegKey;
 
@@ -373,7 +406,7 @@ fn status_for_os() -> Result<String> {
         .is_ok();
 
     let vbs_path = launcher_vbs_path()?;
-    Ok(format!(
+    let detail = format!(
         "Platform: Windows (Registry Run)\nLauncher: {}\nAutostart: {}",
         vbs_path.display(),
         if installed {
@@ -381,5 +414,13 @@ fn status_for_os() -> Result<String> {
         } else {
             "not installed"
         }
-    ))
+    );
+
+    Ok(ServiceStatusInfo {
+        platform: "Windows (Startup)",
+        installed,
+        running: installed,
+        detail,
+        log_path: None,
+    })
 }

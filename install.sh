@@ -63,6 +63,71 @@ mv -f "$STAGE_BIN" "${TARGET_DIR}/${BIN_NAME}"
 echo ""
 echo "Installed ${BIN_NAME} to ${TARGET_DIR}/${BIN_NAME}"
 
+# Create clickable desktop app launcher so users can open the Control Center without Terminal
+OS_NAME="$(uname -s)"
+if [ "$OS_NAME" = "Darwin" ]; then
+  APP_DIR="$HOME/Applications/Apple Music RPC.app"
+  mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+  cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Apple Music RPC</string>
+  <key>CFBundleDisplayName</key>
+  <string>Apple Music RPC</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.tuakpina.apple-music-rpc.ui</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>launch</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>LSUIElement</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+  cat > "${APP_DIR}/Contents/MacOS/launch" <<LAUNCH
+#!/usr/bin/env sh
+exec "${TARGET_DIR}/${BIN_NAME}" ui
+LAUNCH
+  chmod +x "${APP_DIR}/Contents/MacOS/launch"
+  if [ -f "${SRC_DIR}/assets/badges/apple-music.png" ] && command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1; then
+    ICONSET="$(mktemp -d)/AppIcon.iconset"
+    mkdir -p "$ICONSET"
+    sips -z 16 16   "${SRC_DIR}/assets/badges/apple-music.png" --out "${ICONSET}/icon_16x16.png" >/dev/null 2>&1 || true
+    sips -z 32 32   "${SRC_DIR}/assets/badges/apple-music.png" --out "${ICONSET}/icon_32x32.png" >/dev/null 2>&1 || true
+    sips -z 128 128 "${SRC_DIR}/assets/badges/apple-music.png" --out "${ICONSET}/icon_128x128.png" >/dev/null 2>&1 || true
+    sips -z 256 256 "${SRC_DIR}/assets/badges/apple-music.png" --out "${ICONSET}/icon_256x256.png" >/dev/null 2>&1 || true
+    iconutil -c icns "$ICONSET" -o "${APP_DIR}/Contents/Resources/AppIcon.icns" >/dev/null 2>&1 || true
+    rm -rf "$(dirname "$ICONSET")"
+  fi
+  echo "Created macOS app launcher: ${APP_DIR}"
+elif [ "$OS_NAME" = "Linux" ]; then
+  DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/256x256/apps"
+  mkdir -p "$DESKTOP_DIR" "$ICON_DIR"
+  if [ -f "${SRC_DIR}/assets/badges/apple-music.png" ]; then
+    cp "${SRC_DIR}/assets/badges/apple-music.png" "${ICON_DIR}/apple-music-rpc.png"
+  fi
+  cat > "${DESKTOP_DIR}/apple-music-rpc.desktop" <<DESKTOP
+[Desktop Entry]
+Name=Apple Music RPC
+Comment=Apple Music Discord Rich Presence Control Center
+Exec=${TARGET_DIR}/${BIN_NAME} ui
+Icon=apple-music-rpc
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Utility;
+DESKTOP
+  echo "Created Linux desktop entry: ${DESKTOP_DIR}/apple-music-rpc.desktop"
+fi
+
 case ":$PATH:" in
   *":${TARGET_DIR}:"*) ;;
   *)
@@ -78,8 +143,8 @@ if "${TARGET_DIR}/${BIN_NAME}" service status 2>/dev/null | grep -q "(installed)
   echo "Restarting existing background service with updated binary..."
   "${TARGET_DIR}/${BIN_NAME}" service install
 elif [ "${AMRP_NO_SETUP:-0}" != "1" ] && [ -r /dev/tty ]; then
-  echo "Launching quick setup..."
-  "${TARGET_DIR}/${BIN_NAME}" setup < /dev/tty
+  echo "Opening Control Center UI (close it anytime; background service stays running)..."
+  "${TARGET_DIR}/${BIN_NAME}" ui
 else
-  echo "Next step: run '${BIN_NAME} setup' to configure and enable autostart."
+  echo "Next step: run '${BIN_NAME} ui' (or open 'Apple Music RPC') to configure and install the background service."
 fi

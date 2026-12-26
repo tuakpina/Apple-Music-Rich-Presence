@@ -4,6 +4,9 @@
 
 ## Öne Çıkan Özellikler
 
+- **Görsel Kontrol Merkezi Arayüzü (`apple-music-rpc ui` / `Apple Music RPC` uygulaması):**
+  - Canlı Discord Rich Presence önizlemesi, tek tıkla arka plan servisi kur/başlat/yeniden başlat/kaldır, animasyon teması seçici, şablon editörü, istatistikler ve canlı loglar
+  - **Arayüzü kapattığında arka plan servisi çalışmaya devam eder** — arayüz yalnızca ayarları kolayca yönetmek içindir (macOS'ta `~/Applications/Apple Music RPC.app`, Windows'ta Başlat Menüsü kısayolu, Linux'ta masaüstü başlatıcı otomatik oluşur)
 - **Gerçek "Listening to" Görünümü:** Discord Activity Type `2` (*Listening*) + canlı ilerleme çubuğu (progress bar) + üye listesinde özel görünüm (`Artist` / `Track` / `Apple Music`)
 - **Şarkının Rengine Uyum Sağlayan Dinamik Equalizer Animasyonu (`dynamic`):**
   - Her şarkının albüm kapağından baskın rengi (`dominantColor`) çıkarır ve 4 çubuklu, merkeze sabitlenmiş simetrik açılıp kapanan (`12 / 15 / 11 / 14 pt`, 20 FPS, farklı periyotlu doğal dalga) equalizer GIF'ini o şarkının renginde anında üretir
@@ -81,15 +84,24 @@ brew services start apple-music-rpc
 
 ## Kurulum Sonrası Kullanım
 
-`install.sh` / `install.ps1` bitince interaktif kurulum sihirbazı otomatik açılır. Dilediğiniz zaman tekrar çalıştırabilirsiniz:
+Kurulum bitince **Kontrol Merkezi Arayüzü** otomatik açılır (dilediğiniz zaman `apple-music-rpc ui` komutuyla veya macOS'ta **Apple Music RPC** uygulamasından / Windows Başlat Menüsü'nden tekrar açabilirsiniz):
 
 ```sh
-apple-music-rpc setup
+apple-music-rpc ui
 ```
 
-### Günlük Komutlar
+Arayüz üzerinden:
+1. Discord Application ID'nizi girin (isterseniz **İkon İndir** ile Apple Music ikonunu alıp Developer Portal → App Icon'a yükleyin).
+2. **Servisi Kur & Başlat** butonuna basın.
+3. Animasyon temasını, şablonları, 2. butonu ve kapak ayarlarını seçip **Kaydet & Uygula** deyin.
+4. **Arayüzü kapatsanız bile arka plan servisi sessizce çalışmaya devam eder.**
+
+### Terminal Komutları (Opsiyonel)
 
 ```sh
+# Kontrol Merkezi arayüzünü aç
+apple-music-rpc ui
+
 # Şu an çalan şarkıyı renkli kart, ilerleme çubuğu ve Discord durumu ile gör
 apple-music-rpc now-playing
 # (kısa yol: apple-music-rpc np)
@@ -97,8 +109,8 @@ apple-music-rpc now-playing
 # Dinleme istatistiklerini gör
 apple-music-rpc stats
 
-# Ön planda çalıştır (canlı log görmek için --verbose ekleyin)
-apple-music-rpc run --verbose
+# İnteraktif terminal kurulum sihirbazı
+apple-music-rpc setup
 
 # Arka plan otomatik başlatma servisini yönet
 apple-music-rpc service install

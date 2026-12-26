@@ -66,11 +66,28 @@ if ($Parts -notcontains $InstallDir) {
 
 Write-Host ""
 Write-Host "Installed $BinName to $InstallDir\$BinName.exe"
-Write-Host ""
 
+# Create Start Menu shortcut to launch the Control Center UI without a console window
+try {
+    $StartMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+    $UiVbs = Join-Path $InstallDir "apple-music-rpc-ui.vbs"
+    $ExeEsc = (Join-Path $InstallDir "$BinName.exe").Replace('"', '""')
+    Set-Content -Path $UiVbs -Value "Set WshShell = CreateObject(`"WScript.Shell`")`r`nWshShell.Run `"`"`"$ExeEsc`"`" ui`", 0, False"
+    $WshShell = New-Object -ComObject WScript.Shell
+    $Shortcut = $WshShell.CreateShortcut((Join-Path $StartMenu "Apple Music RPC.lnk"))
+    $Shortcut.TargetPath = "wscript.exe"
+    $Shortcut.Arguments = "//B `"$UiVbs`""
+    $Shortcut.Description = "Apple Music Discord Rich Presence Control Center"
+    $Shortcut.Save()
+    Write-Host "Created Start Menu shortcut: Apple Music RPC"
+} catch {
+    Write-Host "Note: could not create Start Menu shortcut ($($_.Exception.Message))"
+}
+
+Write-Host ""
 if ($env:AMRP_NO_SETUP -ne "1") {
-    Write-Host "Launching quick setup..."
-    & (Join-Path $InstallDir "$BinName.exe") setup
+    Write-Host "Opening Control Center UI..."
+    & (Join-Path $InstallDir "$BinName.exe") ui
 } else {
-    Write-Host "Next step: run '$BinName setup' to configure and enable autostart."
+    Write-Host "Next step: run '$BinName ui' (or open 'Apple Music RPC' from Start Menu)."
 }

@@ -1,0 +1,1360 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Apple Music RPC — Kontrol Merkezi</title>
+<link rel="icon" href="/assets/apple-music.png" />
+<style>
+  :root {
+    --bg: #0c0c10;
+    --panel: rgba(24, 24, 30, 0.86);
+    --panel-solid: #18181f;
+    --panel-hover: rgba(38, 38, 48, 0.92);
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #f5f5f7;
+    --muted: #9a9aa6;
+    --accent: #fa243c;
+    --accent-soft: rgba(250, 36, 60, 0.16);
+    --green: #22c55e;
+    --yellow: #f59e0b;
+    --red: #ef4444;
+    --discord-bg: #111214;
+    --discord-card: #1e1f22;
+    --discord-btn: #2b2d31;
+    --radius: 16px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.45;
+    overflow-x: hidden;
+  }
+
+  .ambient {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(650px circle at 12% 8%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 65%),
+      radial-gradient(500px circle at 88% 15%, rgba(99, 102, 241, 0.14), transparent 60%);
+    transition: background 0.8s ease;
+  }
+
+  .wrap {
+    position: relative;
+    z-index: 1;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 24px 20px 56px;
+  }
+
+  /* Header */
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding: 16px 20px;
+    background: var(--panel);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .brand img {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    box-shadow: 0 6px 20px rgba(250, 36, 60, 0.35);
+  }
+
+  .brand h1 {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .brand p {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+
+  .header-right {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--border);
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .dot.on { background: var(--green); box-shadow: 0 0 10px var(--green); }
+  .dot.warn { background: var(--yellow); }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 9px 16px;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: all 0.16s ease;
+    text-decoration: none;
+  }
+  .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: var(--border-strong); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--accent) 40%, transparent);
+  }
+  .btn-primary:hover { filter: brightness(1.08); background: var(--accent); }
+  .btn-success {
+    background: rgba(34, 197, 94, 0.16);
+    border-color: rgba(34, 197, 94, 0.35);
+    color: #86efac;
+  }
+  .btn-success:hover { background: rgba(34, 197, 94, 0.25); }
+  .btn-danger {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.3);
+    color: #fca5a5;
+  }
+  .btn-danger:hover { background: rgba(239, 68, 68, 0.22); }
+  .btn-sm { padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }
+
+  /* Main layout */
+  .grid {
+    display: grid;
+    grid-template-columns: 380px 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+
+  .card {
+    background: var(--panel);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 20px;
+  }
+
+  .card + .card { margin-top: 18px; }
+
+  .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin-bottom: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* Discord Live Preview Card */
+  .discord-shell {
+    background: var(--discord-bg);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 14px;
+    padding: 16px;
+  }
+
+  .discord-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #b5bac1;
+    margin-bottom: 12px;
+  }
+
+  .discord-header-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .discord-header-left img {
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
+  }
+
+  .discord-body {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+
+  .art-wrap {
+    position: relative;
+    width: 84px;
+    height: 84px;
+    flex-shrink: 0;
+  }
+
+  .art-img {
+    width: 84px;
+    height: 84px;
+    border-radius: 10px;
+    object-fit: cover;
+    background: #232428;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: block;
+  }
+
+  .small-badge {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: #121217;
+    border: 3px solid var(--discord-bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .small-badge img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  /* Live 4-bar preview equalizer matching 12,15,11,14 center-anchored spec */
+  .eq-mini {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    height: 14px;
+  }
+  .eq-mini span {
+    width: 2.5px;
+    border-radius: 2px;
+    background: var(--eq-color, var(--accent));
+    transform-origin: center center;
+  }
+  .eq-mini.playing span:nth-child(1) { height: 11px; animation: eqBar 0.40s ease-in-out infinite alternate; }
+  .eq-mini.playing span:nth-child(2) { height: 14px; animation: eqBar 0.30s ease-in-out infinite alternate 0.1s; }
+  .eq-mini.playing span:nth-child(3) { height: 10px; animation: eqBar 0.50s ease-in-out infinite alternate 0.2s; }
+  .eq-mini.playing span:nth-child(4) { height: 13px; animation: eqBar 0.35s ease-in-out infinite alternate 0.15s; }
+  .eq-mini.paused span { height: 3.5px; animation: none; }
+
+  @keyframes eqBar {
+    0% { transform: scaleY(0.30); }
+    100% { transform: scaleY(1); }
+  }
+
+  .discord-meta {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .discord-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #f2f3f5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .discord-state {
+    font-size: 13px;
+    color: #dbdee1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+
+  .discord-album {
+    font-size: 12px;
+    color: #949ba4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 2px;
+  }
+
+  .progress-wrap {
+    margin-top: 12px;
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 4px;
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 35%;
+    background: #ffffff;
+    border-radius: 99px;
+    transition: width 0.5s linear;
+  }
+
+  .progress-times {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #949ba4;
+    margin-top: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .discord-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 12px;
+  }
+
+  .discord-btn-preview {
+    background: var(--discord-btn);
+    color: #f2f3f5;
+    text-align: center;
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .discord-btn-preview:hover { background: #383a40; }
+
+  /* Service panel */
+  .service-note {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin-bottom: 14px;
+    line-height: 1.5;
+  }
+
+  .service-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .service-meta {
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--muted);
+    padding: 10px 12px;
+    background: rgba(0, 0, 0, 0.25);
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  /* Tabs */
+  .tabs {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 18px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    flex-wrap: wrap;
+  }
+
+  .tab {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font-size: 13.5px;
+    font-weight: 600;
+    padding: 7px 13px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+  .tab.active {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.10);
+    border-color: var(--border-strong);
+  }
+
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  /* Form controls */
+  .field { margin-bottom: 16px; }
+  .field label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 6px;
+  }
+  .field .hint {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 5px;
+  }
+
+  input[type="text"], input[type="number"], select {
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.34);
+    color: var(--text);
+    font-size: 13.5px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  input[type="text"]:focus, input[type="number"]:focus, select:focus {
+    border-color: var(--accent);
+  }
+
+  .row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 600px) { .row-2 { grid-template-columns: 1fr; } }
+
+  .input-row {
+    display: flex;
+    gap: 8px;
+  }
+  .input-row input { flex: 1; }
+
+  /* Toggle switch */
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 14px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+
+  .toggle-info strong {
+    display: block;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .toggle-info span {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .switch {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.16);
+    border-radius: 99px;
+    cursor: pointer;
+    transition: 0.2s;
+  }
+  .slider:before {
+    content: "";
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    left: 3px;
+    top: 3px;
+    background: #fff;
+    border-radius: 50%;
+    transition: 0.2s;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider:before { transform: translateX(20px); }
+
+  /* Theme selector grid */
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .theme-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.03);
+    cursor: pointer;
+    transition: all 0.15s;
+    text-align: center;
+  }
+  .theme-card:hover { background: rgba(255, 255, 255, 0.07); }
+  .theme-card.selected {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .theme-preview {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background: #131318;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .theme-preview img { width: 100%; height: 100%; object-fit: cover; }
+  .theme-name { font-size: 12px; font-weight: 600; }
+
+  /* Variable chips */
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border);
+    color: #d4d4dc;
+    cursor: pointer;
+  }
+  .chip:hover { background: rgba(255, 255, 255, 0.14); color: #fff; }
+
+  /* Stats */
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .kpi {
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--border);
+  }
+  .kpi span { font-size: 12px; color: var(--muted); display: block; }
+  .kpi strong { font-size: 24px; font-weight: 700; display: block; margin-top: 4px; }
+
+  .rank-list {
+    list-style: none;
+    margin-bottom: 16px;
+  }
+  .rank-list li {
+    display: flex;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  }
+  .rank-list li span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .log-box {
+    background: rgba(0, 0, 0, 0.42);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    color: #b8bac4;
+    max-height: 220px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 22px;
+    right: 22px;
+    background: #1f2028;
+    border: 1px solid var(--border-strong);
+    color: #fff;
+    padding: 11px 16px;
+    border-radius: 11px;
+    font-size: 13.5px;
+    font-weight: 600;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    transform: translateY(10px);
+    transition: all 0.22s ease;
+    pointer-events: none;
+    z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+<div class="ambient" id="ambient"></div>
+
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <img src="/assets/apple-music.png" alt="Apple Music" />
+      <div>
+        <h1>Apple Music Rich Presence</h1>
+        <p>Kontrol Merkezi — Arayüzü kapatsan da arka plan servisi çalışmaya devam eder</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="pill"><span class="dot" id="discordDot"></span><span id="discordStatus">Discord...</span></div>
+      <div class="pill"><span class="dot" id="serviceDot"></span><span id="servicePill">Servis...</span></div>
+      <button class="btn btn-primary" id="saveBtn" onclick="saveConfig()">Kaydet &amp; Uygula</button>
+      <button class="btn btn-sm" title="Arayüzü kapat (arka plan servisi çalışmaya devam eder)" onclick="closeUi()">Arayüzü Kapat</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- Left column: Live Discord Preview & Service Management -->
+    <div>
+      <div class="card">
+        <div class="card-title">
+          <span>Canlı Discord Önizlemesi</span>
+          <span id="accentHex" style="font-family:monospace;font-size:11.5px;"></span>
+        </div>
+
+        <div class="discord-shell">
+          <div class="discord-header">
+            <div class="discord-header-left">
+              <img src="/assets/apple-music.png" alt="" />
+              <span id="prevHeader">Listening to Apple Music</span>
+            </div>
+            <span id="prevStateTag">Idle</span>
+          </div>
+
+          <div class="discord-body">
+            <div class="art-wrap">
+              <img class="art-img" id="prevArt" src="/assets/apple-music.png" alt="Artwork" />
+              <div class="small-badge" id="prevBadgeWrap">
+                <div class="eq-mini playing" id="prevEq">
+                  <span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+            <div class="discord-meta">
+              <div class="discord-title" id="prevDetails">Şarkı bekleniyor...</div>
+              <div class="discord-state" id="prevState">Apple Music'te bir şarkı aç</div>
+              <div class="discord-album" id="prevAlbum"></div>
+            </div>
+          </div>
+
+          <div class="progress-wrap" id="prevProgressWrap" style="display:none;">
+            <div class="progress-track"><div class="progress-fill" id="prevProgressFill"></div></div>
+            <div class="progress-times">
+              <span id="prevPos">00:00</span>
+              <span id="prevDur">00:00</span>
+            </div>
+          </div>
+
+          <div class="discord-buttons" id="prevButtons"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Arka Plan Servisi</span>
+          <span id="platformName" style="text-transform:none;font-weight:500;"></span>
+        </div>
+        <p class="service-note">
+          Servisi buradan tek tıkla kurup başlatabilirsin. Bu pencereyi kapattığında uygulama arka planda düşük RAM ile çalışmaya devam eder ve bilgisayar açılınca otomatik başlar.
+        </p>
+        <div class="service-actions">
+          <button class="btn btn-success" id="btnSvcInstall" onclick="serviceAction('install')">Servisi Kur &amp; Başlat</button>
+          <button class="btn" id="btnSvcRestart" onclick="serviceAction('restart')">Yeniden Başlat</button>
+          <button class="btn btn-danger" id="btnSvcUninstall" onclick="serviceAction('uninstall')">Durdur &amp; Kaldır</button>
+        </div>
+        <div class="service-meta" id="serviceDetail">Yükleniyor...</div>
+      </div>
+    </div>
+
+    <!-- Right column: Settings, Animations, Templates, Stats -->
+    <div class="card">
+      <div class="tabs">
+        <button class="tab active" onclick="switchTab('general', this)">Genel &amp; Discord</button>
+        <button class="tab" onclick="switchTab('visual', this)">Animasyon &amp; Şablonlar</button>
+        <button class="tab" onclick="switchTab('artwork', this)">Kapak &amp; Davranış</button>
+        <button class="tab" onclick="switchTab('stats', this)">İstatistikler &amp; Log</button>
+      </div>
+
+      <!-- Tab 1: General -->
+      <div class="tab-pane active" id="tab-general">
+        <div class="field">
+          <label for="client_id">Discord Application Client ID</label>
+          <div class="input-row">
+            <input type="text" id="client_id" placeholder="Örn: 1586441409056211046" />
+            <button class="btn btn-sm" onclick="openPortal()">Portal'ı Aç</button>
+            <a class="btn btn-sm" href="/assets/apple-music.png" download="apple-music.png">İkon İndir</a>
+          </div>
+          <div class="hint">
+            Spotify'daki gibi başlıkta her zaman küçük Apple Music ikonu görmek için "İkon İndir" ile aldığın görseli Discord Developer Portal &rarr; App Icon kısmına 1 kez yükleyebilirsin.
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="status_display">Üye Listesi Görünümü</label>
+            <select id="status_display" onchange="renderLivePreview()">
+              <option value="artist">Sanatçı (Listening to Billie Eilish)</option>
+              <option value="track">Şarkı Adı (Listening to Diamonds)</option>
+              <option value="name">Uygulama Adı (Listening to Apple Music)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="second_button">2. Discord Butonu</label>
+            <select id="second_button" onchange="renderLivePreview()">
+              <option value="songlink">Other Platforms (Song.link — Spotify/YT)</option>
+              <option value="artist">View Artist (Apple Music Sanatçı)</option>
+              <option value="lyrics">Lyrics (Genius Şarkı Sözleri)</option>
+              <option value="none">Kapalı</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>"Listen on Apple Music" Butonu</strong>
+            <span>Discord kartında doğrudan Apple Music link butonu göster</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="show_apple_music_button" onchange="renderLivePreview()" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>İlerleme Çubuğu (Timestamps)</strong>
+            <span>Şarkının geçen ve toplam süresini canlı çubukla göster</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="show_timestamps" onchange="renderLivePreview()" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Albüm Yılı &amp; Müzik Türü</strong>
+            <span>Albüm metnini ör. "Love &amp; Hate (2018) • Pop" olarak zenginleştir</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="show_album_metadata" onchange="renderLivePreview()" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Explicit (🅴) Rozeti</strong>
+            <span>Explicit şarkıların yanında zarif 🅴 işareti göster</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="show_explicit_badge" onchange="renderLivePreview()" /><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <!-- Tab 2: Animation & Templates -->
+      <div class="tab-pane" id="tab-visual">
+        <div class="field">
+          <label>Hareketli "Dinliyor" Rozet Teması (Albüm Kapağı Köşesi)</label>
+          <div class="theme-grid" id="themeGrid"></div>
+        </div>
+
+        <div class="field">
+          <label>Özel Metin Şablonu Değişkenleri (Tıkla &rarr; Ekle)</label>
+          <div class="chips" id="varChips"></div>
+        </div>
+
+        <div class="field">
+          <label for="details_format">1. Satır Şablonu (Details)</label>
+          <input type="text" id="details_format" onfocus="activeTplInput=this" oninput="renderLivePreview()" />
+        </div>
+
+        <div class="field">
+          <label for="state_format">2. Satır Şablonu (State)</label>
+          <input type="text" id="state_format" onfocus="activeTplInput=this" oninput="renderLivePreview()" />
+        </div>
+
+        <div class="field">
+          <label for="album_format">Albüm Hover Şablonu (Large Text)</label>
+          <input type="text" id="album_format" onfocus="activeTplInput=this" oninput="renderLivePreview()" />
+        </div>
+
+        <button class="btn btn-sm" onclick="resetTemplates()">Şablonları Varsayılana Sıfırla</button>
+      </div>
+
+      <!-- Tab 3: Artwork & Behavior -->
+      <div class="tab-pane" id="tab-artwork">
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Özel / Yerel Kapak Önceliği</strong>
+            <span>Dışarıdan eklediğin veya fotoğrafını değiştirdiğin şarkıların birebir kendi kapağını göster</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="prefer_local_artwork" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Özel Kapak Yükleme (SHA-256 Önbellekli)</strong>
+            <span>Her benzersiz kapağı yalnızca 1 kez yükler, tekrar dinlemelerde 0 byte harcar</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="upload_local_artwork" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>iTunes Metadata &amp; Link Araması</strong>
+            <span>Apple Music linki, çıkış yılı, tür ve Song.link paylaşımını otomatik bul</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="fetch_artwork" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Duraklatıldığında Durumu Temizle</strong>
+            <span>Müzik duraklatılınca bekleme süresi sonunda Discord durumunu kaldır</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="clear_on_pause" /><span class="slider"></span></label>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Duraklatıldı Göstergesi</strong>
+            <span>Duraklatıldığında "⏸ Sanatçı • Paused" ve durağan 4pt çubuk göster</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="show_paused_badge" /><span class="slider"></span></label>
+        </div>
+
+        <div class="row-2" style="margin-top:14px;">
+          <div class="field">
+            <label for="pause_timeout_secs">Duraklatma Bekleme Süresi (saniye)</label>
+            <input type="number" id="pause_timeout_secs" min="0" max="600" />
+            <div class="hint">0 = anında temizler, 30 = 30 sn Paused gösterip temizler</div>
+          </div>
+          <div class="field">
+            <label for="poll_interval_secs">Kontrol Aralığı (saniye)</label>
+            <input type="number" id="poll_interval_secs" min="1" max="30" />
+            <div class="hint">Varsayılan: 3 saniye</div>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <div class="toggle-info">
+            <strong>Yerel Dinleme İstatistiklerini Kaydet</strong>
+            <span>En çok dinlenen sanatçı/şarkı ve toplam dinleme süresini takip et</span>
+          </div>
+          <label class="switch"><input type="checkbox" id="track_stats" /><span class="slider"></span></label>
+        </div>
+      </div>
+
+      <!-- Tab 4: Stats & Logs -->
+      <div class="tab-pane" id="tab-stats">
+        <div class="kpi-grid">
+          <div class="kpi">
+            <span>Toplam Dinlenen Şarkı</span>
+            <strong id="statPlays">0</strong>
+          </div>
+          <div class="kpi">
+            <span>Toplam Dinleme Süresi</span>
+            <strong id="statTime">0s</strong>
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div>
+            <div class="card-title"><span>En Çok Dinlenen Sanatçılar</span></div>
+            <ul class="rank-list" id="topArtists"></ul>
+          </div>
+          <div>
+            <div class="card-title"><span>En Çok Dinlenen Şarkılar</span></div>
+            <ul class="rank-list" id="topTracks"></ul>
+          </div>
+        </div>
+
+        <div style="margin-bottom:18px;">
+          <button class="btn btn-sm btn-danger" onclick="resetStats()">İstatistikleri Sıfırla</button>
+        </div>
+
+        <div class="card-title">
+          <span>Arka Plan Servisi Logları</span>
+          <button class="btn btn-sm" onclick="fetchState(false)">Yenile</button>
+        </div>
+        <div class="log-box" id="logBox">Log bulunamadı.</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const THEMES = [
+  { id: "dynamic",    name: "Dinamik (Şarkı Rengi)", color: "var(--accent)", type: "eq" },
+  { id: "apple-logo", name: "Apple Music İkonu",     type: "logo" },
+  { id: "apple",      name: "Apple Kırmızı",         color: "#fa243c",       type: "eq" },
+  { id: "neon",       name: "Neon Mor",              color: "#a855f7",       type: "eq" },
+  { id: "emerald",    name: "Zümrüt Yeşil",          color: "#10b981",       type: "eq" },
+  { id: "mono",       name: "Minimal Beyaz",         color: "#f4f4f6",       type: "eq" },
+  { id: "none",       name: "Rozet Yok",             type: "none" }
+];
+
+const VARS = [
+  "{title}", "{artist}", "{album}", "{year}", "{year_paren}",
+  "{genre}", "{genre_bullet}", "{explicit}", "{duration}", "{state_icon}"
+];
+
+let currentConfig = null;
+let lastState = null;
+let selectedTheme = "dynamic";
+let activeTplInput = null;
+let localProgressSecs = 0;
+let lastProgressTick = Date.now();
+
+function initStaticUi() {
+  const grid = document.getElementById("themeGrid");
+  grid.innerHTML = THEMES.map(t => {
+    let inner = "";
+    if (t.type === "logo") {
+      inner = `<img src="/assets/apple-music.png" alt="Apple Music" />`;
+    } else if (t.type === "none") {
+      inner = `<span style="color:#777;font-size:16px;">×</span>`;
+    } else {
+      inner = `<div class="eq-mini playing" style="--eq-color:${t.color}"><span></span><span></span><span></span><span></span></div>`;
+    }
+    return `<div class="theme-card" data-theme="${t.id}" onclick="selectTheme('${t.id}')">
+      <div class="theme-preview">${inner}</div>
+      <div class="theme-name">${t.name}</div>
+    </div>`;
+  }).join("");
+
+  const chips = document.getElementById("varChips");
+  chips.innerHTML = VARS.map(v =>
+    `<button type="button" class="chip" onclick="insertVar('${v}')">+ ${v}</button>`
+  ).join("");
+}
+
+function selectTheme(id) {
+  selectedTheme = id;
+  document.querySelectorAll(".theme-card").forEach(el => {
+    el.classList.toggle("selected", el.dataset.theme === id);
+  });
+  renderLivePreview();
+}
+
+function insertVar(v) {
+  const target = activeTplInput || document.getElementById("details_format");
+  const start = target.selectionStart ?? target.value.length;
+  const end = target.selectionEnd ?? target.value.length;
+  target.value = target.value.slice(0, start) + v + target.value.slice(end);
+  target.focus();
+  target.setSelectionRange(start + v.length, start + v.length);
+  renderLivePreview();
+}
+
+function resetTemplates() {
+  document.getElementById("details_format").value = "{title}{explicit}";
+  document.getElementById("state_format").value = "{artist}";
+  document.getElementById("album_format").value = "{album}{year_paren}{genre_bullet}";
+  renderLivePreview();
+}
+
+function switchTab(name, btn) {
+  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+  document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+  btn.classList.add("active");
+  document.getElementById("tab-" + name).classList.add("active");
+}
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function formatMMSS(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function formatHuman(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}sa ${m}dk`;
+  if (m > 0) return `${m}dk ${s}sn`;
+  return `${s}sn`;
+}
+
+function applyConfigToForm(cfg) {
+  currentConfig = cfg;
+  document.getElementById("client_id").value = cfg.client_id || "";
+  document.getElementById("status_display").value = cfg.status_display || "artist";
+  document.getElementById("second_button").value = cfg.second_button || "songlink";
+  document.getElementById("show_apple_music_button").checked = !!cfg.show_apple_music_button;
+  document.getElementById("show_timestamps").checked = !!cfg.show_timestamps;
+  document.getElementById("show_album_metadata").checked = !!cfg.show_album_metadata;
+  document.getElementById("show_explicit_badge").checked = !!cfg.show_explicit_badge;
+  document.getElementById("details_format").value = cfg.details_format || "{title}{explicit}";
+  document.getElementById("state_format").value = cfg.state_format || "{artist}";
+  document.getElementById("album_format").value = cfg.album_format || "{album}{year_paren}{genre_bullet}";
+  document.getElementById("prefer_local_artwork").checked = !!cfg.prefer_local_artwork;
+  document.getElementById("upload_local_artwork").checked = !!cfg.upload_local_artwork;
+  document.getElementById("fetch_artwork").checked = !!cfg.fetch_artwork;
+  document.getElementById("clear_on_pause").checked = !!cfg.clear_on_pause;
+  document.getElementById("show_paused_badge").checked = !!cfg.show_paused_badge;
+  document.getElementById("pause_timeout_secs").value = cfg.pause_timeout_secs ?? 30;
+  document.getElementById("poll_interval_secs").value = cfg.poll_interval_secs ?? 3;
+  document.getElementById("track_stats").checked = !!cfg.track_stats;
+  selectTheme(cfg.badge_theme || "dynamic");
+}
+
+function readFormConfig() {
+  return {
+    ...(currentConfig || {}),
+    client_id: document.getElementById("client_id").value.trim(),
+    status_display: document.getElementById("status_display").value,
+    second_button: document.getElementById("second_button").value,
+    show_apple_music_button: document.getElementById("show_apple_music_button").checked,
+    show_timestamps: document.getElementById("show_timestamps").checked,
+    show_album_metadata: document.getElementById("show_album_metadata").checked,
+    show_explicit_badge: document.getElementById("show_explicit_badge").checked,
+    badge_theme: selectedTheme,
+    details_format: document.getElementById("details_format").value,
+    state_format: document.getElementById("state_format").value,
+    album_format: document.getElementById("album_format").value,
+    prefer_local_artwork: document.getElementById("prefer_local_artwork").checked,
+    upload_local_artwork: document.getElementById("upload_local_artwork").checked,
+    fetch_artwork: document.getElementById("fetch_artwork").checked,
+    clear_on_pause: document.getElementById("clear_on_pause").checked,
+    show_paused_badge: document.getElementById("show_paused_badge").checked,
+    pause_timeout_secs: Math.max(0, parseInt(document.getElementById("pause_timeout_secs").value || "30", 10)),
+    poll_interval_secs: Math.max(1, parseInt(document.getElementById("poll_interval_secs").value || "3", 10)),
+    track_stats: document.getElementById("track_stats").checked,
+  };
+}
+
+function clientRenderTpl(tpl, track, art, cfg) {
+  const year = cfg.show_album_metadata && art?.release_year ? art.release_year : "";
+  const genre = cfg.show_album_metadata && art?.genre ? art.genre : "";
+  const explicit = cfg.show_explicit_badge && art?.is_explicit ? " 🅴" : "";
+  const dur = track.duration_secs > 0 ? formatMMSS(track.duration_secs) : "";
+  const isPaused = track.state === "paused";
+  let s = (tpl || "")
+    .replaceAll("{title}", track.title || "")
+    .replaceAll("{artist}", track.artist || "Apple Music")
+    .replaceAll("{album}", track.album || "")
+    .replaceAll("{year_paren}", year ? ` (${year})` : "")
+    .replaceAll("{year}", year)
+    .replaceAll("{genre_bullet}", genre ? ` • ${genre}` : "")
+    .replaceAll("{genre}", genre)
+    .replaceAll("{explicit}", explicit)
+    .replaceAll("{duration}", dur)
+    .replaceAll("{state_icon}", isPaused ? "⏸" : "▶")
+    .replaceAll("{state}", isPaused ? "Paused" : "Playing");
+  s = s.replace(/\(\s*\)|\[\s*\]/g, "").replace(/\s+/g, " ").trim();
+  s = s.replace(/^[\s•—–\-|/]+|[\s•—–\-|/]+$/g, "").trim();
+  return s;
+}
+
+function renderLivePreview() {
+  if (!lastState) return;
+  const cfg = readFormConfig();
+  const track = lastState.track;
+  const art = lastState.artwork;
+
+  const accent = art?.dominant_color_hex || "#fa243c";
+  document.documentElement.style.setProperty("--accent", accent);
+  document.getElementById("accentHex").textContent = art?.dominant_color_hex ? `Renk: ${art.dominant_color_hex}` : "";
+
+  if (!track) {
+    document.getElementById("prevHeader").textContent = "Listening to Apple Music";
+    document.getElementById("prevStateTag").textContent = "Boşta";
+    document.getElementById("prevDetails").textContent = "Aktif şarkı yok";
+    document.getElementById("prevState").textContent = "Apple Music'te bir şarkı başlat";
+    document.getElementById("prevAlbum").textContent = "";
+    document.getElementById("prevArt").src = "/assets/apple-music.png";
+    document.getElementById("prevProgressWrap").style.display = "none";
+    document.getElementById("prevButtons").innerHTML = "";
+    return;
+  }
+
+  const isPaused = track.state === "paused";
+  const disp = cfg.status_display;
+  const headerName = disp === "artist" ? (track.artist || "Apple Music")
+                   : disp === "track"  ? track.title
+                   : "Apple Music";
+  document.getElementById("prevHeader").textContent = `Listening to ${headerName}`;
+  document.getElementById("prevStateTag").textContent = isPaused ? "⏸ Duraklatıldı" : "▶ Çalıyor";
+
+  document.getElementById("prevDetails").textContent = clientRenderTpl(cfg.details_format || "{title}{explicit}", track, art, cfg) || track.title;
+  let stateText = clientRenderTpl(cfg.state_format || "{artist}", track, art, cfg) || track.artist || "Apple Music";
+  if (isPaused && cfg.show_paused_badge && !(cfg.state_format || "").includes("{state")) {
+    stateText = `⏸ ${stateText} • Paused`;
+  }
+  document.getElementById("prevState").textContent = stateText;
+  document.getElementById("prevAlbum").textContent = clientRenderTpl(cfg.album_format || "{album}{year_paren}{genre_bullet}", track, art, cfg);
+
+  document.getElementById("prevArt").src = art?.artwork_url || "/assets/apple-music.png";
+
+  // Small badge preview
+  const badgeWrap = document.getElementById("prevBadgeWrap");
+  if (cfg.badge_theme === "none") {
+    badgeWrap.style.display = "none";
+  } else if (cfg.badge_theme === "apple-logo") {
+    badgeWrap.style.display = "flex";
+    badgeWrap.innerHTML = `<img src="/assets/apple-music.png" alt="Apple Music" />`;
+  } else {
+    badgeWrap.style.display = "flex";
+    const themeObj = THEMES.find(t => t.id === cfg.badge_theme);
+    const col = cfg.badge_theme === "dynamic" ? accent : (themeObj?.color || "#fa243c");
+    badgeWrap.innerHTML = `<div class="eq-mini ${isPaused ? "paused" : "playing"}" style="--eq-color:${col}"><span></span><span></span><span></span><span></span></div>`;
+  }
+
+  // Progress bar
+  const pWrap = document.getElementById("prevProgressWrap");
+  if (cfg.show_timestamps && !isPaused && track.duration_secs > 1) {
+    pWrap.style.display = "block";
+    updateProgressBarDisplay(track.duration_secs);
+  } else {
+    pWrap.style.display = "none";
+  }
+
+  // Buttons preview
+  const btns = [];
+  if (cfg.show_apple_music_button && art?.track_url) {
+    btns.push(`<a class="discord-btn-preview" href="${art.track_url}" target="_blank" rel="noreferrer">Listen on Apple Music</a>`);
+  }
+  if (cfg.second_button === "songlink" && art?.track_url) {
+    const clean = art.track_url.split("&uo=")[0];
+    btns.push(`<a class="discord-btn-preview" href="https://song.link/${clean}" target="_blank" rel="noreferrer">Other Platforms</a>`);
+  } else if (cfg.second_button === "artist" && art?.artist_url) {
+    btns.push(`<a class="discord-btn-preview" href="${art.artist_url}" target="_blank" rel="noreferrer">View Artist</a>`);
+  } else if (cfg.second_button === "lyrics") {
+    const q = encodeURIComponent(`${track.artist || ""} ${track.title || ""}`.trim());
+    btns.push(`<a class="discord-btn-preview" href="https://genius.com/search?q=${q}" target="_blank" rel="noreferrer">Lyrics</a>`);
+  }
+  document.getElementById("prevButtons").innerHTML = btns.join("");
+}
+
+function updateProgressBarDisplay(duration) {
+  const pct = Math.min(100, Math.max(0, (localProgressSecs / Math.max(1, duration)) * 100));
+  document.getElementById("prevProgressFill").style.width = `${pct.toFixed(1)}%`;
+  document.getElementById("prevPos").textContent = formatMMSS(localProgressSecs);
+  document.getElementById("prevDur").textContent = formatMMSS(duration);
+}
+
+async function fetchState(loadConfigIntoForm) {
+  try {
+    const res = await fetch("/api/state");
+    const data = await res.json();
+    lastState = data;
+
+    if (loadConfigIntoForm && data.config) {
+      applyConfigToForm(data.config);
+    }
+
+    // Status pills
+    const dDot = document.getElementById("discordDot");
+    const dTxt = document.getElementById("discordStatus");
+    dDot.className = "dot " + (data.discord_running ? "on" : "warn");
+    dTxt.textContent = data.discord_running ? "Discord Bağlı" : "Discord Kapalı";
+
+    const sDot = document.getElementById("serviceDot");
+    const sTxt = document.getElementById("servicePill");
+    const svc = data.service || {};
+    sDot.className = "dot " + (svc.running ? "on" : "warn");
+    sTxt.textContent = svc.running ? "Servis Çalışıyor" : (svc.installed ? "Servis Durduruldu" : "Servis Kurulu Değil");
+    document.getElementById("platformName").textContent = svc.platform || "";
+    document.getElementById("serviceDetail").textContent = svc.detail || "";
+
+    document.getElementById("btnSvcInstall").textContent = svc.installed ? "Servisi Güncelle" : "Servisi Kur & Başlat";
+    document.getElementById("btnSvcRestart").disabled = !svc.installed;
+    document.getElementById("btnSvcUninstall").disabled = !svc.installed;
+
+    // Sync progress bar clock
+    if (data.track) {
+      localProgressSecs = data.track.position_secs || 0;
+      lastProgressTick = Date.now();
+    }
+
+    // Stats & logs
+    if (data.stats) {
+      document.getElementById("statPlays").textContent = data.stats.total_plays || 0;
+      document.getElementById("statTime").textContent = formatHuman(data.stats.total_listening_secs || 0);
+
+      const artists = Object.entries(data.stats.artists || {}).sort((a, b) => b[1] - a[1]).slice(0, 5);
+      document.getElementById("topArtists").innerHTML = artists.length
+        ? artists.map(([n, c]) => `<li><span>${escapeHtml(n)}</span><span>${c} kez</span></li>`).join("")
+        : `<li><span style="color:var(--muted)">Henüz veri yok</span><span></span></li>`;
+
+      const tracks = Object.values(data.stats.tracks || {}).sort((a, b) => b.plays - a.plays).slice(0, 5);
+      document.getElementById("topTracks").innerHTML = tracks.length
+        ? tracks.map(t => `<li><span>${escapeHtml(t.title)}</span><span>${t.plays} kez</span></li>`).join("")
+        : `<li><span style="color:var(--muted)">Henüz veri yok</span><span></span></li>`;
+    }
+
+    if (data.logs) {
+      const box = document.getElementById("logBox");
+      box.textContent = data.logs || "Log henüz oluşmadı.";
+    }
+
+    renderLivePreview();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+}
+
+async function saveConfig() {
+  const btn = document.getElementById("saveBtn");
+  btn.disabled = true;
+  try {
+    const cfg = readFormConfig();
+    const res = await fetch("/api/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cfg),
+    });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error || "Kaydedilemedi");
+    currentConfig = cfg;
+    showToast(out.restarted ? "Kaydedildi ve arka plan servisi güncellendi!" : "Ayarlar kaydedildi!");
+    await fetchState(false);
+  } catch (e) {
+    showToast("Hata: " + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function serviceAction(action) {
+  try {
+    const res = await fetch(`/api/service/${action}`, { method: "POST" });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.error || "İşlem başarısız");
+    showToast(out.message || "Tamamlandı!");
+    await fetchState(false);
+  } catch (e) {
+    showToast("Hata: " + e.message);
+  }
+}
+
+async function resetStats() {
+  if (!confirm("Tüm yerel dinleme istatistikleri sıfırlansın mı?")) return;
+  try {
+    await fetch("/api/stats/reset", { method: "POST" });
+    showToast("İstatistikler sıfırlandı.");
+    await fetchState(false);
+  } catch (e) {
+    showToast("Hata: " + e.message);
+  }
+}
+
+async function openPortal() {
+  await fetch("/api/open-portal", { method: "POST" });
+}
+
+async function closeUi() {
+  try {
+    await fetch("/api/shutdown", { method: "POST" });
+  } catch (_) {}
+  document.body.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center;font-family:-apple-system,sans-serif;color:#f5f5f7;background:#0c0c10;">
+      <div style="max-width:420px;padding:28px;border-radius:16px;background:#18181f;border:1px solid rgba(255,255,255,0.1);">
+        <h2 style="margin-bottom:10px;">Arayüz Kapatıldı</h2>
+        <p style="color:#9a9aa6;font-size:14px;line-height:1.5;">
+          Arka plan servisi (kuruluysa) sessizce çalışmaya devam ediyor.<br/>
+          Bu sekmeyi güvenle kapatabilirsin. İstediğin zaman <code>apple-music-rpc ui</code> veya <strong>Apple Music RPC</strong> uygulaması ile tekrar açabilirsin.
+        </p>
+      </div>
+    </div>`;
+}
+
+// Smooth 1-second progress tick between API refreshes
+setInterval(() => {
+  if (lastState?.track && lastState.track.state === "playing" && lastState.track.duration_secs > 1) {
+    const now = Date.now();
+    localProgressSecs = Math.min(lastState.track.duration_secs, localProgressSecs + (now - lastProgressTick) / 1000);
+    lastProgressTick = now;
+    updateProgressBarDisplay(lastState.track.duration_secs);
+  }
+}, 1000);
+
+initStaticUi();
+fetchState(true);
+setInterval(() => fetchState(false), 3500);
+</script>
+</body>
+</html>

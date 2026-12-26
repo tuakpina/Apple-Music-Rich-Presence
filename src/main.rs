@@ -8,6 +8,7 @@ mod service;
 mod stats;
 mod ui;
 mod visualizer;
+mod web_ui;
 
 use anyhow::{bail, Result};
 use artwork::ArtworkResolver;
@@ -42,6 +43,17 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Open the visual Control Center UI to manage settings, themes, and the background service
+    #[command(visible_alias = "gui", visible_alias = "app")]
+    Ui {
+        /// Local port to bind on 127.0.0.1 (defaults to 39420)
+        #[arg(long)]
+        port: Option<u16>,
+        /// Start the UI server without automatically opening a browser window
+        #[arg(long)]
+        no_open: bool,
+    },
+
     /// Interactive quick setup wizard (Client ID + style + OS autostart service)
     Setup,
 
@@ -353,6 +365,8 @@ fn main() -> Result<()> {
     init_logging(cli.verbose);
 
     match cli.command.unwrap_or(Commands::Run { client_id: None }) {
+        Commands::Ui { port, no_open } => web_ui::run_ui_server(port, !no_open),
+
         Commands::Setup => {
             run_interactive_setup()?;
             Ok(())
