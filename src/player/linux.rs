@@ -3,7 +3,7 @@ use crate::player::MediaPlayer;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{OwnedValue, Value};
 
 const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const KNOWN_PLAYERS: &[&str] = &["cider", "apple-music", "applemusic", "apple_music"];
@@ -166,32 +166,56 @@ impl MediaPlayer for LinuxPlayer {
 
 fn extract_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
     let val = map.get(key)?;
-    String::try_from(val.clone()).ok()
+    match &**val {
+        Value::Str(s) => Some(s.as_str().to_string()),
+        _ => None,
+    }
 }
 
 fn extract_artist(map: &HashMap<String, OwnedValue>) -> Option<String> {
     let val = map.get("xesam:artist")?;
-    if let Ok(list) = Vec::<String>::try_from(val.clone()) {
-        let joined = list
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !joined.is_empty() {
-            return Some(joined);
+    match &**val {
+        Value::Array(arr) => {
+            let joined = arr
+                .iter()
+                .filter_map(|item| match item {
+                    Value::Str(s) => {
+                        let trimmed = s.as_str().trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            if joined.is_empty() {
+                None
+            } else {
+                Some(joined)
+            }
         }
+        Value::Str(s) => {
+            let trimmed = s.as_str().trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        _ => None,
     }
-    String::try_from(val.clone()).ok()
 }
 
 fn extract_i64(map: &HashMap<String, OwnedValue>, key: &str) -> Option<i64> {
     let val = map.get(key)?;
-    if let Ok(n) = i64::try_from(val.clone()) {
-        return Some(n);
+    match &**val {
+        Value::I64(n) => Some(*n),
+        Value::U64(n) => i64::try_from(*n).ok(),
+        Value::I32(n) => Some(i64::from(*n)),
+        Value::U32(n) => Some(i64::from(*n)),
+        _ => None,
     }
-    if let Ok(n) = u64::try_from(val.clone()) {
-        return i64::try_from(n).ok();
-    }
-    None
 }

@@ -45,10 +45,28 @@ impl TrackInfo {
     }
 }
 
-/// Resolved external metadata (high-res album art + Apple Music URL).
+/// Resolved external metadata (high-res album art, links, year, genre, explicit flag).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ArtworkMetadata {
     pub artwork_url: Option<String>,
     pub track_url: Option<String>,
+    pub artist_url: Option<String>,
+    pub release_year: Option<String>,
+    pub genre: Option<String>,
+    pub is_explicit: bool,
     pub fetched_at_unix: u64,
+}
+
+impl ArtworkMetadata {
+    /// Universal cross-platform link via song.link (lets Spotify/YouTube Music friends open the song).
+    pub fn song_link_url(&self) -> Option<String> {
+        let url = self
+            .track_url
+            .as_deref()
+            .filter(|u| u.starts_with("https://"))?;
+        // Strip `&uo=4` query suffix for a cleaner song.link URL while preserving `?i=<trackId>`
+        let cleaned = url.split("&uo=").next().unwrap_or(url);
+        Some(format!("https://song.link/{cleaned}"))
+    }
 }

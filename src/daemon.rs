@@ -3,6 +3,7 @@ use crate::config::Config;
 use crate::discord::DiscordIpcClient;
 use crate::models::{PlaybackState, TrackInfo};
 use crate::player::create_player;
+use crate::stats::StatsTracker;
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -50,15 +51,20 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
     let mut player = create_player(config.extra_sources.clone());
     let mut discord = DiscordIpcClient::new(client_id);
     let mut artwork = ArtworkResolver::new();
+    let mut stats = StatsTracker::load();
     let mut last_published: Option<PublishedState> = None;
+    let mut last_recorded_key: Option<String> = None;
+    let mut paused_since: Option<Instant> = None;
     let mut reconnect_backoff_secs: u64 = 2;
     let mut next_reconnect_at = Instant::now();
 
-    let poll_interval = Duration::from_secs(config.poll_interval_secs.max(1));
+    let poll_secs = config.poll_interval_secs.max(1);
+    let poll_interval = Duration::from_secs(poll_secs);
 
     info!(
         backend = player.backend_name(),
-        poll_secs = config.poll_interval_secs,
+        poll_secs = poll_secs,
+        second_button = ?config.second_button,
         "Apple Music Rich Presence started"
     );
 
@@ -71,10 +77,41 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
             }
         };
 
+        // Track local listening stats when playing.
+        if config.track_stats {
+            if let Some(track) = &track_opt {
+                if track.state == PlaybackState::Playing {
+                    let key = track.identity_key();
+                    if last_recorded_key.as_deref() != Some(key.as_str()) {
+                        stats.record_play(track);
+                        last_recorded_key = Some(key);
+                    }
+                    stats.add_listening_time(track, poll_secs);
+                }
+            }
+        }
+
+        // Smart pause handling: wait `pause_timeout_secs` before clearing presence.
         let should_display = match &track_opt {
-            Some(t) if t.state == PlaybackState::Playing => true,
-            Some(t) if t.state == PlaybackState::Paused => !config.clear_on_pause,
-            _ => false,
+            Some(t) if t.state == PlaybackState::Playing => {
+                paused_since = None;
+                true
+            }
+            Some(t) if t.state == PlaybackState::Paused => {
+                if !config.clear_on_pause {
+                    paused_since = None;
+                    true
+                } else if config.pause_timeout_secs == 0 {
+                    false
+                } else {
+                    let started = *paused_since.get_or_insert_with(Instant::now);
+                    started.elapsed() < Duration::from_secs(config.pause_timeout_secs)
+                }
+            }
+            _ => {
+                paused_since = None;
+                false
+            }
         };
 
         if !should_display {
@@ -102,7 +139,7 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
                 Ok(()) => {
                     info!("Connected to Discord desktop client");
                     reconnect_backoff_secs = 2;
-                    last_published = None; // Force immediate publish upon (re)connect
+                    last_published = None;
                 }
                 Err(err) => {
                     debug!(
@@ -156,6 +193,9 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
         sleep_interruptible(poll_interval, &running);
     }
 
+    if config.track_stats {
+        stats.save();
+    }
     if discord.is_connected() {
         let _ = discord.clear_activity();
         discord.disconnect();

@@ -1,4 +1,5 @@
-use crate::config::Config;
+use crate::artwork::build_lyrics_url;
+use crate::config::{Config, SecondButtonMode};
 use crate::models::{ArtworkMetadata, PlaybackState, TrackInfo};
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
@@ -192,18 +193,55 @@ impl Drop for DiscordIpcClient {
     }
 }
 
+/// Quick check whether a Discord desktop IPC socket/pipe is currently reachable.
+pub fn is_discord_running() -> bool {
+    open_ipc_socket().is_ok()
+}
+
+/// Format album hover tooltip with optional release year & genre.
+pub fn format_album_tooltip(track: &TrackInfo, artwork: &ArtworkMetadata, enrich: bool) -> String {
+    let base_album = track.album.trim();
+    if base_album.is_empty() {
+        return "Apple Music".to_string();
+    }
+    if !enrich {
+        return sanitize_discord_field(base_album, "Apple Music");
+    }
+
+    let mut label = base_album.to_string();
+    if let Some(year) = artwork.release_year.as_deref() {
+        label.push_str(&format!(" ({year})"));
+    }
+    if let Some(genre) = artwork.genre.as_deref() {
+        label.push_str(&format!(" • {genre}"));
+    }
+    sanitize_discord_field(&label, "Apple Music")
+}
+
 /// Build the Discord Rich Presence `activity` JSON object using ActivityType = 2 (Listening).
 pub fn build_activity_payload(
     track: &TrackInfo,
     artwork: &ArtworkMetadata,
     config: &Config,
 ) -> Value {
-    let details = sanitize_discord_field(&track.title, "Unknown Track");
-    let state = if track.artist.trim().is_empty() {
-        "Apple Music".to_string()
+    let raw_title = if artwork.is_explicit && config.show_explicit_badge {
+        format!("{} 🅴", track.title.trim())
     } else {
-        sanitize_discord_field(&track.artist, "Apple Music")
+        track.title.trim().to_string()
     };
+    let details = sanitize_discord_field(&raw_title, "Unknown Track");
+
+    let base_artist = if track.artist.trim().is_empty() {
+        "Apple Music"
+    } else {
+        track.artist.trim()
+    };
+    let raw_state = if track.state == PlaybackState::Paused && config.show_paused_badge {
+        format!("⏸ {base_artist} • Paused")
+    } else {
+        base_artist.to_string()
+    };
+    let state = sanitize_discord_field(&raw_state, "Apple Music");
 
     let mut activity = serde_json::Map::new();
     // 2 = Listening ("Listening to ...")
@@ -214,6 +252,22 @@ pub fn build_activity_payload(
     );
     activity.insert("details".to_string(), json!(details));
     activity.insert("state".to_string(), json!(state));
+
+    // Clickable title & artist links in newer Discord desktop clients.
+    if let Some(url) = artwork
+        .track_url
+        .as_deref()
+        .filter(|u| u.starts_with("https://"))
+    {
+        activity.insert("details_url".to_string(), json!(url));
+    }
+    if let Some(url) = artwork
+        .artist_url
+        .as_deref()
+        .filter(|u| u.starts_with("https://"))
+    {
+        activity.insert("state_url".to_string(), json!(url));
+    }
 
     // Timestamps (Discord IPC SET_ACTIVITY expects Unix epoch seconds).
     if config.show_timestamps && track.state == PlaybackState::Playing {
@@ -234,7 +288,7 @@ pub fn build_activity_payload(
         activity.insert("timestamps".to_string(), Value::Object(ts));
     }
 
-    // Assets (album artwork + hover tooltip + optional small badge).
+    // Assets (high-res album artwork + enriched hover tooltip + optional small badge).
     let mut assets = serde_json::Map::new();
     let large_image = artwork
         .artwork_url
@@ -253,18 +307,22 @@ pub fn build_activity_payload(
         assets.insert("large_image".to_string(), json!(img));
     }
 
-    let large_text = if !track.album.trim().is_empty() {
-        sanitize_discord_field(&track.album, "Apple Music")
-    } else {
-        "Apple Music".to_string()
-    };
+    let large_text = format_album_tooltip(track, artwork, config.show_album_metadata);
     assets.insert("large_text".to_string(), json!(large_text));
+
+    if let Some(url) = artwork
+        .track_url
+        .as_deref()
+        .filter(|u| u.starts_with("https://"))
+    {
+        assets.insert("large_url".to_string(), json!(url));
+    }
 
     if !config.small_image.trim().is_empty() {
         assets.insert("small_image".to_string(), json!(config.small_image.trim()));
         let small_text = match track.state {
             PlaybackState::Playing => "Playing on Apple Music",
-            PlaybackState::Paused => "Paused",
+            PlaybackState::Paused => "Paused on Apple Music",
             PlaybackState::Stopped => "Apple Music",
         };
         assets.insert("small_text".to_string(), json!(small_text));
@@ -274,23 +332,53 @@ pub fn build_activity_payload(
         activity.insert("assets".to_string(), Value::Object(assets));
     }
 
-    // Optional button linking directly to Apple Music.
+    // Up to 2 buttons (Discord limit): primary Apple Music link + optional secondary button.
+    let mut buttons: Vec<Value> = Vec::new();
     if config.show_apple_music_button {
         if let Some(url) = artwork
             .track_url
             .as_deref()
             .filter(|u| u.starts_with("https://"))
         {
-            activity.insert(
-                "buttons".to_string(),
-                json!([
-                    {
-                        "label": "Listen on Apple Music",
-                        "url": url,
-                    }
-                ]),
-            );
+            buttons.push(json!({
+                "label": "Listen on Apple Music",
+                "url": url,
+            }));
         }
+    }
+
+    match config.second_button {
+        SecondButtonMode::Songlink => {
+            if let Some(songlink) = artwork.song_link_url() {
+                buttons.push(json!({
+                    "label": "Other Platforms",
+                    "url": songlink,
+                }));
+            }
+        }
+        SecondButtonMode::Artist => {
+            if let Some(url) = artwork
+                .artist_url
+                .as_deref()
+                .filter(|u| u.starts_with("https://"))
+            {
+                buttons.push(json!({
+                    "label": "View Artist",
+                    "url": url,
+                }));
+            }
+        }
+        SecondButtonMode::Lyrics => {
+            buttons.push(json!({
+                "label": "Lyrics",
+                "url": build_lyrics_url(track),
+            }));
+        }
+        SecondButtonMode::None => {}
+    }
+
+    if !buttons.is_empty() {
+        activity.insert("buttons".to_string(), Value::Array(buttons));
     }
 
     Value::Object(activity)
@@ -310,8 +398,6 @@ pub fn sanitize_discord_field(input: &str, fallback: &str) -> String {
         chars.truncate(127);
         chars.push('…');
     } else if chars.len() == 1 {
-        // Pad single-character song/artist names (e.g. "X" or "Q") with a zero-width space
-        // so Discord doesn't reject the payload for being shorter than 2 characters.
         chars.push('\u{200B}');
     }
     chars.into_iter().collect()
@@ -394,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_listening_activity_with_timestamps_and_button() {
+    fn builds_enriched_listening_activity_with_two_buttons() {
         let track = TrackInfo {
             title: "Starboy".into(),
             artist: "The Weeknd".into(),
@@ -408,7 +494,13 @@ mod tests {
         };
         let art = ArtworkMetadata {
             artwork_url: Some("https://example.com/art.jpg".into()),
-            track_url: Some("https://music.apple.com/us/album/starboy".into()),
+            track_url: Some(
+                "https://music.apple.com/us/album/starboy/1440871397?i=1440871398&uo=4".into(),
+            ),
+            artist_url: Some("https://music.apple.com/us/artist/the-weeknd/479756766".into()),
+            release_year: Some("2016".into()),
+            genre: Some("R&B/Soul".into()),
+            is_explicit: true,
             fetched_at_unix: 0,
         };
         let cfg = Config::default();
@@ -416,13 +508,15 @@ mod tests {
 
         assert_eq!(payload["type"], 2);
         assert_eq!(payload["status_display_type"], 1);
-        assert_eq!(payload["details"], "Starboy");
+        assert_eq!(payload["details"], "Starboy 🅴");
         assert_eq!(payload["state"], "The Weeknd");
-        assert_eq!(
-            payload["assets"]["large_image"],
-            "https://example.com/art.jpg"
-        );
+        assert_eq!(payload["assets"]["large_text"], "Starboy (2016) • R&B/Soul");
         assert_eq!(payload["buttons"][0]["label"], "Listen on Apple Music");
+        assert_eq!(payload["buttons"][1]["label"], "Other Platforms");
+        assert_eq!(
+            payload["buttons"][1]["url"],
+            "https://song.link/https://music.apple.com/us/album/starboy/1440871397?i=1440871398"
+        );
         assert!(payload["timestamps"]["start"].is_i64());
         assert!(payload["timestamps"]["end"].is_i64());
     }

@@ -1,69 +1,94 @@
-# Apple Music Discord Rich Presence (`apple-music-rpc`)
+# ♫ Apple Music Discord Rich Presence (`apple-music-rpc`)
 
-macOS, Windows ve Linux için **Rust** ile yazılmış ultra hafif, tek binary, arka planda çalışan Apple Music Discord Rich Presence aracı.
+**macOS, Windows ve Linux** için **Rust** ile geliştirilmiş, ultra hafif (~2.5 MB), arka planda çalışan Apple Music Discord Rich Presence uygulaması.
 
-## Özellikler
+## Öne Çıkan Özellikler
 
-- **Tek Kod Tabanı, Platforma Özel Adaptörler:**
-  - **macOS:** Resmi `Music.app` (JXA / AppleScript — `Music.app` kapalıysa açmaz, macOS 15.4+ ile tamamen uyumlu)
-  - **Windows:** Resmi Microsoft Store **Apple Music** uygulaması (Windows SMTC / WinRT API)
-  - **Linux:** **Cider** ve tarayıcı/PWA (`music.apple.com`) (MPRIS / D-Bus, Flatpak & Snap Discord soket desteği)
-- **"Listening to" Görünümü:** Discord Activity Type `2` (`Listening`) + gerçek zamanlı ilerleme çubuğu (progress bar) + `status_display_type` desteği
-- **Yüksek Çözünürlüklü Albüm Kapağı & Buton:** iTunes Search API üzerinden `512x512` kapak görseli ve *"Listen on Apple Music"* linki + yerel disk önbelleği (cache)
-- **Otomatik Yeniden Bağlanma & Düşük Kaynak Tüketimi:** Discord açık değilse bekler, açılınca otomatik bağlanır; şarkı değişmedikçe/sarılmadıkça gereksiz güncelleme göndermez
-- **Yerleşik Arka Plan Servisi:** Tek komutla açılışta otomatik başlama (`launchd` / `systemd --user` / Windows Startup)
+- **Gerçek "Listening to" Görünümü:** Discord Activity Type `2` (*Listening*) + canlı ilerleme çubuğu (progress bar) + üye listesinde özel görünüm (`Artist` / `Track` / `Apple Music`)
+- **Zenginleştirilmiş Albüm Kartı:**
+  - iTunes Search API ile `600x600` yüksek çözünürlüklü albüm kapağı ve yerel önbellek (`artwork_cache.json`)
+  - Albüm kapağının üzerine gelince **Albüm (Çıkış Yılı) • Müzik Türü** gösterimi (ör. `Born to Die (2012) • Alternative`)
+  - Explicit parçalar için zarif `🅴` rozeti
+  - Tıklanabilir şarkı & sanatçı başlık linkleri
+- **2 Akıllı Discord Butonu:**
+  - **1. Buton:** *Listen on Apple Music*
+  - **2. Buton (seçilebilir):** *Other Platforms* (**song.link** — Spotify/YouTube Music kullanan arkadaşların tek tıkla kendi uygulamasında açabilir!), *View Artist* veya *Lyrics* (Genius)
+- **Akıllı Duraklatma (Pause Timeout):** Şarkıyı kısa süreliğine duraklattığında durumun hemen silinmez; ayarlanan süre boyunca (`30 sn` varsayılan) `⏸ Paused` gösterip sonra temizler
+- **Şık Terminal Kartları:**
+  - `apple-music-rpc now-playing` (`np`): Renkli canlı şarkı kartı, ilerleme çubuğu, Discord bağlantı durumu ve paylaşım linkleri
+  - `apple-music-rpc stats`: Toplam dinleme süresi, en çok dinlenen sanatçılar ve şarkılar
+- **3 İşletim Sistemi, Tek Uygulama:**
+  - **macOS:** Resmi `Music.app` (JXA — uygulama kapalıysa açmaz)
+  - **Windows:** Microsoft Store **Apple Music** uygulaması (Windows SMTC / WinRT)
+  - **Linux:** **Cider** ve tarayıcı/PWA (`music.apple.com`) (MPRIS / D-Bus, Flatpak & Snap Discord desteği)
+- **Tek Komutla Otomatik Başlatma:** `launchd` (macOS), `systemd --user` (Linux) ve Windows Startup (gizli başlatıcı — terminal penceresi açmaz)
 
 ---
 
-## Kurulum
+## Kurulum (Doğrudan GitHub'dan)
 
-### macOS & Linux (`install.sh`)
+Herhangi bir release/tag beklemeden projeyi doğrudan GitHub'dan çekip kurabilirsiniz.
+
+### macOS & Linux
+
+**Seçenek 1 — Repo'yu klonlayıp kur (Önerilen):**
+```sh
+git clone https://github.com/tuakpina/Apple-Music-Rich-Presence.git
+cd Apple-Music-Rich-Presence
+./install.sh
+```
+
+**Seçenek 2 — Tek satırlık kurulum:**
 ```sh
 curl -fsSL https://raw.githubusercontent.com/tuakpina/Apple-Music-Rich-Presence/main/install.sh | sh
 ```
 
-### Windows (`install.ps1` — PowerShell)
+*(Rust kurulu değilse `install.sh` otomatik olarak `rustup` ile kurup derler.)*
+
+### Windows (PowerShell)
+
+**Seçenek 1 — Repo'yu klonlayıp kur (Önerilen):**
+```powershell
+git clone https://github.com/tuakpina/Apple-Music-Rich-Presence.git
+cd Apple-Music-Rich-Presence
+.\install.ps1
+```
+
+**Seçenek 2 — Tek satırlık kurulum:**
 ```powershell
 irm https://raw.githubusercontent.com/tuakpina/Apple-Music-Rich-Presence/main/install.ps1 | iex
 ```
 
-### Homebrew (macOS & Linux)
-`packaging/homebrew/apple-music-rpc.rb` formülü kendi Homebrew tap'inize (`homebrew-tap`) eklendikten sonra:
+### Homebrew (macOS & Linux — Kaynaktan)
 ```sh
-brew install tuakpina/tap/apple-music-rpc
+brew install --build-from-source ./packaging/homebrew/apple-music-rpc.rb
 brew services start apple-music-rpc
-```
-
-### Kaynak Koddan Derleme
-```sh
-cargo install --path .
 ```
 
 ---
 
-## Hızlı Başlangıç
+## Kurulum Sonrası Kullanım
 
-`install.sh` veya `install.ps1` çalıştırıldığında kurulum sihirbazı otomatik açılır. Dilediğiniz zaman tekrar çalıştırabilirsiniz:
+`install.sh` / `install.ps1` bitince interaktif kurulum sihirbazı otomatik açılır. Dilediğiniz zaman tekrar çalıştırabilirsiniz:
 
 ```sh
 apple-music-rpc setup
 ```
 
-Sihirbaz:
-1. Gömülü varsayılan Apple Music profilini kullanmanızı **veya** kendi Discord Application ID'nizi kolayca girmenizi sağlar (gerekirse Discord Developer Portal'ı tarayıcıda otomatik açar ve ID formatını doğrular).
-2. İşletim sisteminize göre arka plan servisini (`launchd` / `systemd --user` / Windows Startup) tek onayda kurup başlatır.
+### Günlük Komutlar
 
-> **Geliştirici / Dağıtım Notu:** `src/config.rs` içindeki `DEFAULT_CLIENT_ID` sabitine kendi oluşturduğunuz herkese açık *"Apple Music"* Discord Application ID'sini yazıp release alırsanız, son kullanıcılar hiçbir ID girmeden doğrudan **"aç ve kullan"** deneyimi alır (isteyen kullanıcı yine `apple-music-rpc setup` ile kendi ID'sini girebilir).
-
-### Manuel Komutlar
 ```sh
-# Medya okuyucuyu test et (Discord gerekmez)
-apple-music-rpc test-player
+# Şu an çalan şarkıyı renkli kart, ilerleme çubuğu ve Discord durumu ile gör
+apple-music-rpc now-playing
+# (kısa yol: apple-music-rpc np)
 
-# Ön planda çalıştır
-apple-music-rpc run
+# Dinleme istatistiklerini gör
+apple-music-rpc stats
 
-# Arka plan servisi yönetimi
+# Ön planda çalıştır (canlı log görmek için --verbose ekleyin)
+apple-music-rpc run --verbose
+
+# Arka plan otomatik başlatma servisini yönet
 apple-music-rpc service install
 apple-music-rpc service status
 apple-music-rpc service uninstall
@@ -71,33 +96,21 @@ apple-music-rpc service uninstall
 
 ---
 
-## Yapılandırma (`config.toml`)
+## Özelleştirme (`config.toml`)
 
-Ayar dosyasının yerini görmek ve düzenlemek için:
 ```sh
+# Mevcut ayarları gör
 apple-music-rpc config show
-apple-music-rpc config path
-```
 
-Örnek ayar komutları:
-```sh
-# Duraklatıldığında Discord durumunu temizle (varsayılan: true)
-apple-music-rpc config set --clear-on-pause true
+# İkinci butonu değiştir: songlink | artist | lyrics | none
+apple-music-rpc config set --second-button songlink
 
-# Üye listesinde görünen satır: name ("Apple Music"), artist ("Sanatçı"), track ("Şarkı")
+# Duraklatıldıktan kaç saniye sonra Discord'dan temizlensin (0 = anında)
+apple-music-rpc config set --pause-timeout 30
+
+# Discord üye listesi görünümü: artist | track | name
 apple-music-rpc config set --status-display artist
 
-# Kontrol aralığı (saniye)
-apple-music-rpc config set --poll-interval 3
-```
-
----
-
-## Yeni Sürüm Yayınlama (GitHub Actions)
-
-`v*` formatında bir git etiketi gönderdiğinizde `.github/workflows/release.yml` otomatik olarak macOS (`arm64`, `x86_64`), Linux (`x86_64`, `arm64`) ve Windows (`x86_64`) binary'lerini ve `SHA256SUMS.txt` dosyasını GitHub Release olarak yayınlar:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
+# Albüm yılı/türü veya explicit (🅴) rozetini aç/kapa
+apple-music-rpc config set --show-album-metadata true --show-explicit-badge true
 ```

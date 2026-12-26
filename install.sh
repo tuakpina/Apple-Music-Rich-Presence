@@ -1,76 +1,81 @@
 #!/usr/bin/env sh
 set -eu
 
-REPO="tuakpina/Apple-Music-Rich-Presence"
+REPO_URL="https://github.com/tuakpina/Apple-Music-Rich-Presence.git"
 BIN_NAME="apple-music-rpc"
-VERSION="${VERSION:-latest}"
 
-detect_target() {
-  os="$(uname -s)"
-  arch="$(uname -m)"
+# Ensure cargo is on PATH if rustup is already installed
+if [ -d "$HOME/.cargo/bin" ]; then
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
 
-  case "$os" in
-    Darwin)
-      case "$arch" in
-        arm64|aarch64) echo "aarch64-apple-darwin" ;;
-        x86_64) echo "x86_64-apple-darwin" ;;
-        *) echo "Unsupported macOS architecture: $arch" >&2; exit 1 ;;
-      esac
-      ;;
-    Linux)
-      case "$arch" in
-        x86_64|amd64) echo "x86_64-unknown-linux-gnu" ;;
-        aarch64|arm64) echo "aarch64-unknown-linux-gnu" ;;
-        *) echo "Unsupported Linux architecture: $arch" >&2; exit 1 ;;
-      esac
-      ;;
-    *)
-      echo "Unsupported OS: $os (use install.ps1 on Windows)" >&2
-      exit 1
-      ;;
-  esac
+# Install Rust toolchain automatically if missing
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "Rust (cargo) not found. Installing via rustup..."
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+  export PATH="$HOME/.cargo/bin:$PATH"
+fi
+
+TMP_DIR=""
+cleanup() {
+  if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
 }
+trap cleanup EXIT
 
-TARGET="$(detect_target)"
-ASSET="${BIN_NAME}-${TARGET}.tar.gz"
-
-if [ "$VERSION" = "latest" ]; then
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET}"
+# Use current directory if run inside a cloned repo; otherwise clone from GitHub
+if [ -f "./Cargo.toml" ] && grep -q 'name = "apple-music-rpc"' ./Cargo.toml; then
+  SRC_DIR="$(pwd)"
+  echo "Building ${BIN_NAME} from local repository (${SRC_DIR})..."
 else
-  DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION}/${ASSET}"
+  if ! command -v git >/dev/null 2>&1; then
+    echo "Error: git is required to clone ${REPO_URL}" >&2
+    exit 1
+  fi
+  TMP_DIR="$(mktemp -d)"
+  SRC_DIR="${TMP_DIR}/repo"
+  echo "Cloning ${REPO_URL}..."
+  git clone --depth 1 "$REPO_URL" "$SRC_DIR"
 fi
 
-INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
-if [ -w "/usr/local/bin" ]; then
-  INSTALL_DIR="${INSTALL_DIR_OVERRIDE:-/usr/local/bin}"
+(cd "$SRC_DIR" && cargo build --release)
+
+# Pick the best writable install directory already on PATH
+if [ -n "${INSTALL_DIR:-}" ]; then
+  TARGET_DIR="$INSTALL_DIR"
+elif [ -w "/opt/homebrew/bin" ]; then
+  TARGET_DIR="/opt/homebrew/bin"
+elif [ -w "/usr/local/bin" ]; then
+  TARGET_DIR="/usr/local/bin"
+else
+  TARGET_DIR="$HOME/.local/bin"
 fi
 
-mkdir -p "$INSTALL_DIR"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+mkdir -p "$TARGET_DIR"
+# Atomic install to a new inode (prevents macOS Apple Silicon code-sign SIGKILL on upgrades
+# and allows safe replacement even while the background service is running).
+STAGE_BIN="${TARGET_DIR}/.${BIN_NAME}.tmp.$$"
+cp "${SRC_DIR}/target/release/${BIN_NAME}" "$STAGE_BIN"
+chmod +x "$STAGE_BIN"
+mv -f "$STAGE_BIN" "${TARGET_DIR}/${BIN_NAME}"
 
-echo "Downloading ${BIN_NAME} (${TARGET})..."
-curl -fsSL "$DOWNLOAD_URL" -o "${TMP_DIR}/${ASSET}"
-
-tar -xzf "${TMP_DIR}/${ASSET}" -C "$TMP_DIR"
-chmod +x "${TMP_DIR}/${BIN_NAME}"
-mv "${TMP_DIR}/${BIN_NAME}" "${INSTALL_DIR}/${BIN_NAME}"
-
-echo "Installed ${BIN_NAME} to ${INSTALL_DIR}/${BIN_NAME}"
+echo ""
+echo "Installed ${BIN_NAME} to ${TARGET_DIR}/${BIN_NAME}"
 
 case ":$PATH:" in
-  *":${INSTALL_DIR}:"*) ;;
+  *":${TARGET_DIR}:"*) ;;
   *)
     echo ""
-    echo "NOTE: ${INSTALL_DIR} is not in your PATH. Add this line to your shell profile (~/.zshrc or ~/.bashrc):"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    echo "NOTE: ${TARGET_DIR} is not in your PATH. Add this line to ~/.zshrc or ~/.bashrc:"
+    echo "  export PATH=\"${TARGET_DIR}:\$PATH\""
     ;;
 esac
 
 echo ""
 if [ "${AMRP_NO_SETUP:-0}" != "1" ] && [ -r /dev/tty ]; then
   echo "Launching quick setup..."
-  "${INSTALL_DIR}/${BIN_NAME}" setup < /dev/tty
+  "${TARGET_DIR}/${BIN_NAME}" setup < /dev/tty
 else
   echo "Next step: run '${BIN_NAME} setup' to configure and enable autostart."
 fi

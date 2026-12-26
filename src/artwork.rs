@@ -29,6 +29,10 @@ struct ItunesSong {
     collection_name: String,
     artwork_url100: Option<String>,
     track_view_url: Option<String>,
+    artist_view_url: Option<String>,
+    release_date: Option<String>,
+    primary_genre_name: Option<String>,
+    track_explicitness: Option<String>,
 }
 
 pub struct ArtworkResolver {
@@ -47,7 +51,7 @@ impl ArtworkResolver {
 
         let cache_path = Config::cache_dir()
             .ok()
-            .map(|dir| dir.join("artwork_cache.json"));
+            .map(|dir| dir.join("artwork_cache_v2.json"));
 
         let cache = cache_path
             .as_ref()
@@ -63,20 +67,12 @@ impl ArtworkResolver {
     }
 
     pub fn resolve(&mut self, track: &TrackInfo, enabled: bool) -> ArtworkMetadata {
-        // If the player adapter already gave us both artwork and Apple Music link, use them directly.
-        if track.artwork_url.is_some() && track.track_url.is_some() {
-            return ArtworkMetadata {
-                artwork_url: track.artwork_url.clone(),
-                track_url: track.track_url.clone(),
-                fetched_at_unix: now_unix(),
-            };
-        }
-
         if !enabled {
             return ArtworkMetadata {
                 artwork_url: track.artwork_url.clone(),
                 track_url: track.track_url.clone(),
                 fetched_at_unix: now_unix(),
+                ..Default::default()
             };
         }
 
@@ -84,7 +80,10 @@ impl ArtworkResolver {
         let now = now_unix();
 
         if let Some(cached) = self.cache.get(&key) {
-            let ttl = if cached.artwork_url.is_some() || cached.track_url.is_some() {
+            let has_enriched = cached.artwork_url.is_some()
+                || cached.track_url.is_some()
+                || cached.release_year.is_some();
+            let ttl = if has_enriched {
                 CACHE_HIT_TTL_SECS
             } else {
                 CACHE_MISS_TTL_SECS
@@ -96,6 +95,10 @@ impl ArtworkResolver {
                         .clone()
                         .or_else(|| cached.artwork_url.clone()),
                     track_url: track.track_url.clone().or_else(|| cached.track_url.clone()),
+                    artist_url: cached.artist_url.clone(),
+                    release_year: cached.release_year.clone(),
+                    genre: cached.genre.clone(),
+                    is_explicit: cached.is_explicit,
                     fetched_at_unix: cached.fetched_at_unix,
                 };
             }
@@ -107,6 +110,10 @@ impl ArtworkResolver {
         ArtworkMetadata {
             artwork_url: track.artwork_url.clone().or(fetched.artwork_url),
             track_url: track.track_url.clone().or(fetched.track_url),
+            artist_url: fetched.artist_url,
+            release_year: fetched.release_year,
+            genre: fetched.genre,
+            is_explicit: fetched.is_explicit,
             fetched_at_unix: fetched.fetched_at_unix,
         }
     }
@@ -118,7 +125,7 @@ impl ArtworkResolver {
             format!("{} {}", track.artist.trim(), track.title.trim())
         };
 
-        debug!(query = %query, "Looking up artwork via iTunes Search API");
+        debug!(query = %query, "Looking up artwork & metadata via iTunes Search API");
 
         let response = self
             .client
@@ -160,11 +167,35 @@ impl ArtworkResolver {
 
         let best = pick_best_match(track, &body.results);
         match best {
-            Some(song) => ArtworkMetadata {
-                artwork_url: song.artwork_url100.as_deref().map(upgrade_artwork_url),
-                track_url: song.track_view_url.clone(),
-                fetched_at_unix: now_unix(),
-            },
+            Some(song) => {
+                let release_year = song
+                    .release_date
+                    .as_deref()
+                    .and_then(|d| d.get(0..4))
+                    .filter(|y| y.chars().all(|c| c.is_ascii_digit()))
+                    .map(|y| y.to_string());
+
+                let is_explicit = song
+                    .track_explicitness
+                    .as_deref()
+                    .map(|e| e.eq_ignore_ascii_case("explicit"))
+                    .unwrap_or(false);
+
+                ArtworkMetadata {
+                    artwork_url: song.artwork_url100.as_deref().map(upgrade_artwork_url),
+                    track_url: song.track_view_url.clone(),
+                    artist_url: song.artist_view_url.clone(),
+                    release_year,
+                    genre: song
+                        .primary_genre_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|g| !g.is_empty())
+                        .map(str::to_string),
+                    is_explicit,
+                    fetched_at_unix: now_unix(),
+                }
+            }
             None => ArtworkMetadata {
                 fetched_at_unix: now_unix(),
                 ..Default::default()
@@ -247,8 +278,33 @@ fn pick_best_match<'a>(track: &TrackInfo, candidates: &'a [ItunesSong]) -> Optio
 }
 
 pub fn upgrade_artwork_url(url: &str) -> String {
-    url.replace("100x100bb", "512x512bb")
-        .replace("60x60bb", "512x512bb")
+    url.replace("100x100bb", "600x600bb")
+        .replace("60x60bb", "600x600bb")
+}
+
+/// Build a Genius lyrics search URL for the current track.
+pub fn build_lyrics_url(track: &TrackInfo) -> String {
+    let raw = if track.artist.trim().is_empty() {
+        track.title.trim().to_string()
+    } else {
+        format!("{} {}", track.artist.trim(), track.title.trim())
+    };
+    let encoded = percent_encode_query(&raw);
+    format!("https://genius.com/search?q={encoded}")
+}
+
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 fn normalize_text(input: &str) -> String {
@@ -279,7 +335,26 @@ mod tests {
         let input = "https://is1-ssl.mzstatic.com/image/thumb/Music/100x100bb.jpg";
         assert_eq!(
             upgrade_artwork_url(input),
-            "https://is1-ssl.mzstatic.com/image/thumb/Music/512x512bb.jpg"
+            "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg"
+        );
+    }
+
+    #[test]
+    fn encodes_genius_lyrics_url() {
+        let track = TrackInfo {
+            title: "Born to Die".into(),
+            artist: "Lana Del Rey".into(),
+            album: "".into(),
+            duration_secs: 0.0,
+            position_secs: 0.0,
+            state: PlaybackState::Playing,
+            artwork_url: None,
+            track_url: None,
+            source: "test".into(),
+        };
+        assert_eq!(
+            build_lyrics_url(&track),
+            "https://genius.com/search?q=Lana%20Del%20Rey%20Born%20to%20Die"
         );
     }
 
@@ -304,6 +379,10 @@ mod tests {
                 collection_name: "Hits".into(),
                 artwork_url100: Some("https://example.com/wrong/100x100bb.jpg".into()),
                 track_view_url: None,
+                artist_view_url: None,
+                release_date: None,
+                primary_genre_name: None,
+                track_explicitness: None,
             },
             ItunesSong {
                 track_name: "Instant Crush (feat. Julian Casablancas)".into(),
@@ -311,6 +390,10 @@ mod tests {
                 collection_name: "Random Access Memories".into(),
                 artwork_url100: Some("https://example.com/right/100x100bb.jpg".into()),
                 track_view_url: Some("https://music.apple.com/us/album/instant-crush".into()),
+                artist_view_url: Some("https://music.apple.com/us/artist/daft-punk".into()),
+                release_date: Some("2013-05-17T07:00:00Z".into()),
+                primary_genre_name: Some("Electronic".into()),
+                track_explicitness: Some("notExplicit".into()),
             },
         ];
 

@@ -1,37 +1,56 @@
 $ErrorActionPreference = "Stop"
 
-$Repo = "tuakpina/Apple-Music-Rich-Presence"
+$RepoUrl = "https://github.com/tuakpina/Apple-Music-Rich-Presence.git"
 $BinName = "apple-music-rpc"
-$Version = if ($env:VERSION) { $env:VERSION } else { "latest" }
 
-$Arch = if ([Environment]::Is64BitOperatingSystem) {
-    if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
-} else {
-    throw "32-bit Windows is not supported."
+# Ensure cargo bin directory is on PATH if already installed
+$CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+if (Test-Path $CargoBin) {
+    $env:Path = "$CargoBin;$env:Path"
 }
 
-$Asset = "$BinName-$Arch.zip"
-$DownloadUrl = if ($Version -eq "latest") {
-    "https://github.com/$Repo/releases/latest/download/$Asset"
-} else {
-    "https://github.com/$Repo/releases/download/$Version/$Asset"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Host "Rust (cargo) not found. Trying to install via winget..."
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+        winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+        $env:Path = "$CargoBin;$env:Path"
+    }
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        throw "Rust (cargo) is required. Install it from https://rustup.rs and re-run install.ps1."
+    }
 }
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "apple-music-rpc\bin"
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-
-$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("amrpc-" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
+$TmpDir = $null
+$SrcDir = $null
 
 try {
-    $ZipPath = Join-Path $TmpDir $Asset
-    Write-Host "Downloading $BinName ($Arch)..."
-    Invoke-WebRequest -Uri $DownloadUrl -OutFile $ZipPath -UseBasicParsing
+    if ((Test-Path ".\Cargo.toml") -and (Select-String -Path ".\Cargo.toml" -Pattern 'name = "apple-music-rpc"' -Quiet)) {
+        $SrcDir = (Get-Location).Path
+        Write-Host "Building $BinName from local repository ($SrcDir)..."
+    } else {
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+            throw "Git is required. Install Git from https://git-scm.com/download/win and re-run install.ps1."
+        }
+        $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("amrpc-" + [Guid]::NewGuid().ToString("N"))
+        $SrcDir = Join-Path $TmpDir "repo"
+        Write-Host "Cloning $RepoUrl..."
+        git clone --depth 1 $RepoUrl $SrcDir
+    }
 
-    Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
-    Copy-Item -Path (Join-Path $TmpDir "$BinName.exe") -Destination (Join-Path $InstallDir "$BinName.exe") -Force
+    Push-Location $SrcDir
+    try {
+        cargo build --release
+    } finally {
+        Pop-Location
+    }
+
+    $InstallDir = Join-Path $env:LOCALAPPDATA "apple-music-rpc\bin"
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    Copy-Item -Path (Join-Path $SrcDir "target\release\$BinName.exe") -Destination (Join-Path $InstallDir "$BinName.exe") -Force
 } finally {
-    Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
+    if ($TmpDir -and (Test-Path $TmpDir)) {
+        Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
+    }
 }
 
 # Add install directory to user PATH if missing

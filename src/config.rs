@@ -4,13 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Optional built-in public Discord Application Client ID (NOT a secret/token).
-/// When set by the project maintainer before building releases, end users get
-/// zero-config Rich Presence out of the box (while still being able to override
-/// it via `apple-music-rpc setup`, `config.toml`, `--client-id`, or `AMRP_CLIENT_ID`).
+/// When set by the project maintainer before building, end users get zero-config
+/// Rich Presence out of the box (while still being able to override via `setup` or `config`).
 pub const DEFAULT_CLIENT_ID: &str = "";
 
 /// Fallback icon shown only when iTunes Search API returns no artwork.
-/// Leave empty unless your Discord Application has an uploaded asset key or HTTPS URL.
 pub const DEFAULT_FALLBACK_IMAGE: &str = "";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,14 +23,37 @@ pub struct Config {
     /// Clear Discord presence when playback is paused.
     pub clear_on_pause: bool,
 
+    /// Wait this many seconds in Paused state before clearing presence (when `clear_on_pause` is true).
+    /// Prevents flickering when pausing briefly; set to 0 to clear immediately.
+    pub pause_timeout_secs: u64,
+
     /// Show the "Listen on Apple Music" button when a track URL is resolved.
     pub show_apple_music_button: bool,
+
+    /// Optional second Discord button:
+    /// - "songlink" -> "Other Platforms" (opens song.link for Spotify/YouTube Music friends)
+    /// - "artist"   -> "View Artist" (Apple Music artist page)
+    /// - "lyrics"   -> "Lyrics" (Genius search link)
+    /// - "none"     -> disabled
+    pub second_button: SecondButtonMode,
 
     /// Show playback progress bar (start/end timestamps) on Discord.
     pub show_timestamps: bool,
 
-    /// Fetch high-resolution album artwork via the iTunes Search API.
+    /// Fetch high-resolution album artwork & metadata via the iTunes Search API.
     pub fetch_artwork: bool,
+
+    /// Enrich album hover text with release year and genre (e.g. "Born to Die (2012) • Alternative").
+    pub show_album_metadata: bool,
+
+    /// Append subtle 🅴 badge next to explicit tracks.
+    pub show_explicit_badge: bool,
+
+    /// Show a paused indicator in Discord state when playback is paused.
+    pub show_paused_badge: bool,
+
+    /// Track local listening statistics (`apple-music-rpc stats`).
+    pub track_stats: bool,
 
     /// Fallback asset key or HTTPS URL when album art cannot be resolved.
     pub fallback_image: String,
@@ -40,7 +61,7 @@ pub struct Config {
     /// Small icon asset key or HTTPS URL shown on the badge (empty to disable).
     pub small_image: String,
 
-    /// Discord status display mode:
+    /// Discord status display mode in server member list:
     /// - "name"    -> "Listening to Apple Music" (status_display_type = 0)
     /// - "artist"  -> "Listening to <Artist>"    (status_display_type = 1)
     /// - "track"   -> "Listening to <Track>"     (status_display_type = 2)
@@ -68,15 +89,30 @@ impl StatusDisplayMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SecondButtonMode {
+    Songlink,
+    Artist,
+    Lyrics,
+    None,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             client_id: String::new(),
             poll_interval_secs: 3,
             clear_on_pause: true,
+            pause_timeout_secs: 30,
             show_apple_music_button: true,
+            second_button: SecondButtonMode::Songlink,
             show_timestamps: true,
             fetch_artwork: true,
+            show_album_metadata: true,
+            show_explicit_badge: true,
+            show_paused_badge: true,
+            track_stats: true,
             fallback_image: DEFAULT_FALLBACK_IMAGE.to_string(),
             small_image: String::new(),
             status_display: StatusDisplayMode::Artist,
@@ -100,6 +136,10 @@ impl Config {
             .or_else(dirs::config_dir)
             .context("Could not determine OS cache directory")?;
         Ok(base.join("apple-music-rpc"))
+    }
+
+    pub fn stats_path() -> Result<PathBuf> {
+        Ok(Self::config_dir()?.join("stats.json"))
     }
 
     pub fn load() -> Result<Self> {
@@ -178,19 +218,22 @@ mod tests {
         let serialized = toml::to_string_pretty(&cfg).unwrap();
         let parsed: Config = toml::from_str(&serialized).unwrap();
         assert_eq!(parsed.poll_interval_secs, 3);
+        assert_eq!(parsed.pause_timeout_secs, 30);
         assert!(parsed.clear_on_pause);
         assert_eq!(parsed.status_display, StatusDisplayMode::Artist);
+        assert_eq!(parsed.second_button, SecondButtonMode::Songlink);
     }
 
     #[test]
     fn client_id_precedence_prefers_cli_override() {
         let cfg = Config {
-            client_id: "111111".to_string(),
+            client_id: "111111111111111111".to_string(),
             ..Default::default()
         };
         assert_eq!(
-            cfg.effective_client_id(Some("222222")).as_deref(),
-            Some("222222")
+            cfg.effective_client_id(Some("222222222222222222"))
+                .as_deref(),
+            Some("222222222222222222")
         );
     }
 

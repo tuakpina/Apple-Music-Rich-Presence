@@ -5,12 +5,18 @@ mod discord;
 mod models;
 mod player;
 mod service;
+mod stats;
+mod ui;
 
 use anyhow::{bail, Result};
 use artwork::ArtworkResolver;
 use clap::{Parser, Subcommand, ValueEnum};
-use config::{is_valid_discord_client_id, Config, StatusDisplayMode, DEFAULT_CLIENT_ID};
+use config::{
+    is_valid_discord_client_id, Config, SecondButtonMode, StatusDisplayMode, DEFAULT_CLIENT_ID,
+};
+use discord::is_discord_running;
 use player::create_player;
+use stats::StatsTracker;
 use std::io::{self, IsTerminal, Write};
 use std::process::Command;
 use tracing_subscriber::EnvFilter;
@@ -34,7 +40,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Interactive quick setup wizard (Client ID + OS autostart service)
+    /// Interactive quick setup wizard (Client ID + style + OS autostart service)
     Setup,
 
     /// Run the Rich Presence daemon in the foreground (default if no subcommand is passed)
@@ -44,11 +50,19 @@ enum Commands {
         client_id: Option<String>,
     },
 
-    /// Read the current track from Apple Music once and verify artwork lookup (no Discord needed)
-    TestPlayer {
-        /// Skip iTunes artwork/link lookup
+    /// Display a styled live Now Playing card, artwork links, and Discord status
+    #[command(visible_alias = "np", visible_alias = "test-player")]
+    NowPlaying {
+        /// Skip iTunes artwork & metadata lookup
         #[arg(long)]
         no_artwork: bool,
+    },
+
+    /// View or reset your local Apple Music listening statistics
+    Stats {
+        /// Clear all saved listening statistics
+        #[arg(long)]
+        reset: bool,
     },
 
     /// View or update configuration
@@ -79,11 +93,23 @@ enum ConfigAction {
         #[arg(long)]
         clear_on_pause: Option<bool>,
         #[arg(long)]
+        pause_timeout: Option<u64>,
+        #[arg(long)]
         show_timestamps: Option<bool>,
         #[arg(long)]
         show_button: Option<bool>,
+        #[arg(long, value_enum)]
+        second_button: Option<CliSecondButton>,
         #[arg(long)]
         fetch_artwork: Option<bool>,
+        #[arg(long)]
+        show_album_metadata: Option<bool>,
+        #[arg(long)]
+        show_explicit_badge: Option<bool>,
+        #[arg(long)]
+        show_paused_badge: Option<bool>,
+        #[arg(long)]
+        track_stats: Option<bool>,
         #[arg(long, value_enum)]
         status_display: Option<CliStatusDisplay>,
         #[arg(long)]
@@ -106,6 +132,25 @@ impl From<CliStatusDisplay> for StatusDisplayMode {
             CliStatusDisplay::Name => StatusDisplayMode::Name,
             CliStatusDisplay::Artist => StatusDisplayMode::Artist,
             CliStatusDisplay::Track => StatusDisplayMode::Track,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum CliSecondButton {
+    Songlink,
+    Artist,
+    Lyrics,
+    None,
+}
+
+impl From<CliSecondButton> for SecondButtonMode {
+    fn from(value: CliSecondButton) -> Self {
+        match value {
+            CliSecondButton::Songlink => SecondButtonMode::Songlink,
+            CliSecondButton::Artist => SecondButtonMode::Artist,
+            CliSecondButton::Lyrics => SecondButtonMode::Lyrics,
+            CliSecondButton::None => SecondButtonMode::None,
         }
     }
 }
@@ -167,9 +212,7 @@ fn run_interactive_setup() -> Result<Config> {
 
     if has_saved {
         println!("Current Discord Application ID: {}", cfg.client_id);
-        if prompt_yes_no("Keep this Application ID?", true)? {
-            // keep existing
-        } else {
+        if !prompt_yes_no("Keep this Application ID?", true)? {
             cfg.client_id = ask_for_client_id(has_builtin)?;
         }
     } else if has_builtin {
@@ -180,7 +223,7 @@ fn run_interactive_setup() -> Result<Config> {
     } else {
         println!("Discord requires a public Application ID to display 'Listening to Apple Music'.");
         println!(
-            "(This is NOT a secret/token, and your Discord login is detected automatically.)\n"
+            "(This is NOT a secret/token, and your Discord account is detected automatically.)\n"
         );
         if prompt_yes_no("Open Discord Developer Portal in your browser now?", true)? {
             open_browser(DISCORD_DEV_PORTAL_URL);
@@ -189,6 +232,21 @@ fn run_interactive_setup() -> Result<Config> {
         println!("2. Copy the numeric 'Application ID' from General Information\n");
         cfg.client_id = ask_for_client_id(false)?;
     }
+
+    println!("\nSecond Discord button (next to 'Listen on Apple Music'):");
+    println!(
+        "  1) Other Platforms (song.link — lets Spotify/YouTube friends open the song) [Default]"
+    );
+    println!("  2) View Artist (Apple Music artist page)");
+    println!("  3) Lyrics (Genius search)");
+    println!("  4) None");
+    let btn_choice = prompt_line("Choose [1-4, Enter=1]: ")?;
+    cfg.second_button = match btn_choice.as_str() {
+        "2" => SecondButtonMode::Artist,
+        "3" => SecondButtonMode::Lyrics,
+        "4" => SecondButtonMode::None,
+        _ => SecondButtonMode::Songlink,
+    };
 
     let saved_path = cfg.save()?;
     println!("\nSaved config to {}", saved_path.display());
@@ -265,40 +323,39 @@ fn main() -> Result<()> {
             daemon::run_daemon(cfg, effective_id)
         }
 
-        Commands::TestPlayer { no_artwork } => {
+        Commands::NowPlaying { no_artwork } => {
             let cfg = Config::load()?;
             let mut player = create_player(cfg.extra_sources.clone());
-            println!("Backend: {}", player.backend_name());
+            let backend = player.backend_name();
+            let discord_up = is_discord_running();
+            let track = player.current_track()?;
 
-            match player.current_track()? {
-                None => {
-                    println!("No active Apple Music playback detected.");
+            let art = match (&track, no_artwork) {
+                (Some(t), false) => {
+                    let mut resolver = ArtworkResolver::new();
+                    Some(resolver.resolve(t, true))
                 }
-                Some(track) => {
-                    println!("State:    {:?}", track.state);
-                    println!("Title:    {}", track.title);
-                    println!("Artist:   {}", track.artist);
-                    println!("Album:    {}", track.album);
-                    println!(
-                        "Progress: {:.1}s / {:.1}s",
-                        track.position_secs, track.duration_secs
-                    );
-                    println!("Source:   {}", track.source);
+                _ => None,
+            };
 
-                    if !no_artwork {
-                        let mut resolver = ArtworkResolver::new();
-                        let meta = resolver.resolve(&track, true);
-                        println!(
-                            "Artwork:  {}",
-                            meta.artwork_url.as_deref().unwrap_or("(not found)")
-                        );
-                        println!(
-                            "Link:     {}",
-                            meta.track_url.as_deref().unwrap_or("(not found)")
-                        );
-                    }
-                }
+            ui::print_now_playing_card(
+                backend,
+                discord_up,
+                track.as_ref(),
+                art.as_ref(),
+                cfg.show_album_metadata,
+            );
+            Ok(())
+        }
+
+        Commands::Stats { reset } => {
+            if reset {
+                StatsTracker::reset()?;
+                println!("Cleared local listening statistics.");
+                return Ok(());
             }
+            let tracker = StatsTracker::load();
+            ui::print_stats_card(tracker.data());
             Ok(())
         }
 
@@ -318,9 +375,15 @@ fn main() -> Result<()> {
                 client_id,
                 poll_interval,
                 clear_on_pause,
+                pause_timeout,
                 show_timestamps,
                 show_button,
+                second_button,
                 fetch_artwork,
+                show_album_metadata,
+                show_explicit_badge,
+                show_paused_badge,
+                track_stats,
                 status_display,
                 fallback_image,
                 small_image,
@@ -339,14 +402,32 @@ fn main() -> Result<()> {
                 if let Some(v) = clear_on_pause {
                     cfg.clear_on_pause = v;
                 }
+                if let Some(v) = pause_timeout {
+                    cfg.pause_timeout_secs = v;
+                }
                 if let Some(v) = show_timestamps {
                     cfg.show_timestamps = v;
                 }
                 if let Some(v) = show_button {
                     cfg.show_apple_music_button = v;
                 }
+                if let Some(v) = second_button {
+                    cfg.second_button = v.into();
+                }
                 if let Some(v) = fetch_artwork {
                     cfg.fetch_artwork = v;
+                }
+                if let Some(v) = show_album_metadata {
+                    cfg.show_album_metadata = v;
+                }
+                if let Some(v) = show_explicit_badge {
+                    cfg.show_explicit_badge = v;
+                }
+                if let Some(v) = show_paused_badge {
+                    cfg.show_paused_badge = v;
+                }
+                if let Some(v) = track_stats {
+                    cfg.track_stats = v;
                 }
                 if let Some(v) = status_display {
                     cfg.status_display = v.into();
