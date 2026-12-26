@@ -1,0 +1,385 @@
+use anyhow::{Context, Result};
+use std::path::PathBuf;
+
+#[cfg(target_os = "macos")]
+pub const SERVICE_LABEL: &str = "com.tuakpina.apple-music-rpc";
+
+#[cfg(target_os = "linux")]
+pub const SERVICE_NAME: &str = "apple-music-rpc";
+
+pub fn install() -> Result<()> {
+    let exe = std::env::current_exe().context("Could not determine current executable path")?;
+    install_for_os(&exe)
+}
+
+pub fn uninstall() -> Result<()> {
+    uninstall_for_os()
+}
+
+pub fn status() -> Result<String> {
+    status_for_os()
+}
+
+#[cfg(target_os = "macos")]
+fn plist_path() -> Result<PathBuf> {
+    let home = dirs::home_dir().context("Could not determine home directory")?;
+    Ok(home
+        .join("Library")
+        .join("LaunchAgents")
+        .join(format!("{SERVICE_LABEL}.plist")))
+}
+
+#[cfg(target_os = "macos")]
+fn log_path() -> Result<PathBuf> {
+    let home = dirs::home_dir().context("Could not determine home directory")?;
+    Ok(home
+        .join("Library")
+        .join("Logs")
+        .join("apple-music-rpc.log"))
+}
+
+#[cfg(target_os = "macos")]
+fn install_for_os(exe: &std::path::Path) -> Result<()> {
+    use std::fs;
+    use std::process::Command;
+
+    let plist = plist_path()?;
+    let log = log_path()?;
+    if let Some(parent) = plist.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = log.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{SERVICE_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe}</string>
+        <string>run</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>{log}</string>
+    <key>StandardErrorPath</key>
+    <string>{log}</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>
+"#,
+        exe = xml_escape(&exe.display().to_string()),
+        log = xml_escape(&log.display().to_string()),
+    );
+
+    fs::write(&plist, content)
+        .with_context(|| format!("Failed to write LaunchAgent plist to {}", plist.display()))?;
+
+    // Unload existing instance if already loaded (ignore errors if not loaded).
+    let _ = Command::new("launchctl")
+        .args(["unload", "-w"])
+        .arg(&plist)
+        .output();
+
+    let out = Command::new("launchctl")
+        .args(["load", "-w"])
+        .arg(&plist)
+        .output()
+        .context("Failed to execute launchctl")?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("launchctl load failed: {}", stderr.trim());
+    }
+
+    println!(
+        "Installed and started macOS LaunchAgent: {}",
+        plist.display()
+    );
+    println!("Logs: {}", log.display());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn uninstall_for_os() -> Result<()> {
+    use std::fs;
+    use std::process::Command;
+
+    let plist = plist_path()?;
+    if plist.exists() {
+        let _ = Command::new("launchctl")
+            .args(["unload", "-w"])
+            .arg(&plist)
+            .output();
+        fs::remove_file(&plist).with_context(|| format!("Failed to remove {}", plist.display()))?;
+        println!("Stopped and removed macOS LaunchAgent: {}", plist.display());
+    } else {
+        println!("macOS LaunchAgent is not installed.");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn status_for_os() -> Result<String> {
+    use std::process::Command;
+
+    let plist = plist_path()?;
+    let installed = plist.exists();
+    let out = Command::new("launchctl")
+        .args(["list", SERVICE_LABEL])
+        .output();
+    let running = out.map(|o| o.status.success()).unwrap_or(false);
+
+    Ok(format!(
+        "Platform: macOS (launchd)\nPlist: {} ({})\nStatus: {}",
+        plist.display(),
+        if installed {
+            "installed"
+        } else {
+            "not installed"
+        },
+        if running {
+            "loaded / running"
+        } else {
+            "stopped"
+        }
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn xml_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg(target_os = "linux")]
+fn unit_path() -> Result<PathBuf> {
+    let config = dirs::config_dir().context("Could not determine XDG config directory")?;
+    Ok(config
+        .join("systemd")
+        .join("user")
+        .join(format!("{SERVICE_NAME}.service")))
+}
+
+#[cfg(target_os = "linux")]
+fn install_for_os(exe: &std::path::Path) -> Result<()> {
+    use std::fs;
+    use std::process::Command;
+
+    let unit = unit_path()?;
+    if let Some(parent) = unit.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let content = format!(
+        r#"[Unit]
+Description=Apple Music Discord Rich Presence
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart="{exe}" run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"#,
+        exe = exe.display()
+    );
+
+    fs::write(&unit, content)
+        .with_context(|| format!("Failed to write systemd user unit to {}", unit.display()))?;
+
+    let reload = Command::new("systemctl")
+        .args(["--user", "daemon-reload"])
+        .status()
+        .context("Failed to execute systemctl --user daemon-reload")?;
+    if !reload.success() {
+        anyhow::bail!("systemctl --user daemon-reload failed");
+    }
+
+    let enable = Command::new("systemctl")
+        .args([
+            "--user",
+            "enable",
+            "--now",
+            &format!("{SERVICE_NAME}.service"),
+        ])
+        .status()
+        .context("Failed to execute systemctl --user enable --now")?;
+    if !enable.success() {
+        anyhow::bail!("systemctl --user enable --now failed");
+    }
+
+    println!(
+        "Installed and started systemd user service: {}",
+        unit.display()
+    );
+    println!("View logs with: journalctl --user -u {SERVICE_NAME}.service -f");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn uninstall_for_os() -> Result<()> {
+    use std::fs;
+    use std::process::Command;
+
+    let unit = unit_path()?;
+    let _ = Command::new("systemctl")
+        .args([
+            "--user",
+            "disable",
+            "--now",
+            &format!("{SERVICE_NAME}.service"),
+        ])
+        .status();
+
+    if unit.exists() {
+        fs::remove_file(&unit)?;
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .status();
+        println!(
+            "Stopped and removed systemd user service: {}",
+            unit.display()
+        );
+    } else {
+        println!("systemd user service is not installed.");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn status_for_os() -> Result<String> {
+    use std::process::Command;
+
+    let unit = unit_path()?;
+    let installed = unit.exists();
+    let out = Command::new("systemctl")
+        .args(["--user", "is-active", &format!("{SERVICE_NAME}.service")])
+        .output();
+    let state = match out {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        Err(_) => "unknown".to_string(),
+    };
+
+    Ok(format!(
+        "Platform: Linux (systemd --user)\nUnit: {} ({})\nStatus: {}",
+        unit.display(),
+        if installed {
+            "installed"
+        } else {
+            "not installed"
+        },
+        if state.is_empty() { "inactive" } else { &state }
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn launcher_vbs_path() -> Result<PathBuf> {
+    let base = dirs::data_local_dir().context("Could not determine LOCALAPPDATA directory")?;
+    Ok(base
+        .join("apple-music-rpc")
+        .join("apple-music-rpc-launcher.vbs"))
+}
+
+#[cfg(target_os = "windows")]
+fn install_for_os(exe: &std::path::Path) -> Result<()> {
+    use std::fs;
+    use std::process::Command;
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let vbs_path = launcher_vbs_path()?;
+    if let Some(parent) = vbs_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    // Hidden VBScript wrapper prevents a console window from staying open on login.
+    let exe_escaped = exe.display().to_string().replace('"', "\"\"");
+    let vbs_content = format!(
+        "Set WshShell = CreateObject(\"WScript.Shell\")\r\n\
+         WshShell.Run \"\"\"{exe_escaped}\"\" run\", 0, False\r\n"
+    );
+    fs::write(&vbs_path, vbs_content)
+        .with_context(|| format!("Failed to write startup launcher to {}", vbs_path.display()))?;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .context("Failed to open Windows Startup registry key")?;
+
+    let command = format!("wscript.exe //B \"{}\"", vbs_path.display());
+    run_key
+        .set_value("AppleMusicRichPresence", &command)
+        .context("Failed to write Startup registry value")?;
+
+    // Start immediately in background.
+    let _ = Command::new("wscript.exe")
+        .args(["//B"])
+        .arg(&vbs_path)
+        .spawn();
+
+    println!("Installed Windows Startup entry (HKCU\\...\\Run -> AppleMusicRichPresence)");
+    println!("Launcher: {}", vbs_path.display());
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn uninstall_for_os() -> Result<()> {
+    use std::fs;
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(run_key) =
+        hkcu.open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\Run", KEY_WRITE)
+    {
+        let _ = run_key.delete_value("AppleMusicRichPresence");
+    }
+
+    let vbs_path = launcher_vbs_path()?;
+    if vbs_path.exists() {
+        let _ = fs::remove_file(&vbs_path);
+    }
+
+    println!("Removed Windows Startup entry.");
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn status_for_os() -> Result<String> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let installed = hkcu
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .and_then(|k| k.get_value::<String, _>("AppleMusicRichPresence"))
+        .is_ok();
+
+    let vbs_path = launcher_vbs_path()?;
+    Ok(format!(
+        "Platform: Windows (Registry Run)\nLauncher: {}\nAutostart: {}",
+        vbs_path.display(),
+        if installed {
+            "installed"
+        } else {
+            "not installed"
+        }
+    ))
+}

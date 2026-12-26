@@ -1,0 +1,44 @@
+[package]
+name = "apple-music-rpc"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform Apple Music Discord Rich Presence daemon for macOS, Windows, and Linux"
+license = "MIT"
+repository = "https://github.com/tuakpina/Apple-Music-Rich-Presence"
+keywords = ["apple-music", "discord", "rich-presence", "rpc", "daemon"]
+categories = ["command-line-utilities", "multimedia::audio"]
+
+[[bin]]
+name = "apple-music-rpc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive", "env"] }
+ctrlc = "3.4"
+dirs = "5.0"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.11", features = ["v4"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+] }
+winreg = "0.52"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "4.4"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
+panic = "abort"
