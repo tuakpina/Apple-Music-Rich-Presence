@@ -12,7 +12,8 @@ use anyhow::{bail, Result};
 use artwork::ArtworkResolver;
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{
-    is_valid_discord_client_id, Config, SecondButtonMode, StatusDisplayMode, DEFAULT_CLIENT_ID,
+    is_valid_discord_client_id, BadgeTheme, Config, SecondButtonMode, StatusDisplayMode,
+    DEFAULT_CLIENT_ID,
 };
 use discord::is_discord_running;
 use player::create_player;
@@ -116,6 +117,14 @@ enum ConfigAction {
         track_stats: Option<bool>,
         #[arg(long, value_enum)]
         status_display: Option<CliStatusDisplay>,
+        #[arg(long, value_enum)]
+        badge_theme: Option<CliBadgeTheme>,
+        #[arg(long)]
+        details_format: Option<String>,
+        #[arg(long)]
+        state_format: Option<String>,
+        #[arg(long)]
+        album_format: Option<String>,
         #[arg(long)]
         fallback_image: Option<String>,
         #[arg(long)]
@@ -155,6 +164,27 @@ impl From<CliSecondButton> for SecondButtonMode {
             CliSecondButton::Artist => SecondButtonMode::Artist,
             CliSecondButton::Lyrics => SecondButtonMode::Lyrics,
             CliSecondButton::None => SecondButtonMode::None,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum CliBadgeTheme {
+    Apple,
+    Neon,
+    Emerald,
+    Mono,
+    None,
+}
+
+impl From<CliBadgeTheme> for BadgeTheme {
+    fn from(value: CliBadgeTheme) -> Self {
+        match value {
+            CliBadgeTheme::Apple => BadgeTheme::Apple,
+            CliBadgeTheme::Neon => BadgeTheme::Neon,
+            CliBadgeTheme::Emerald => BadgeTheme::Emerald,
+            CliBadgeTheme::Mono => BadgeTheme::Mono,
+            CliBadgeTheme::None => BadgeTheme::None,
         }
     }
 }
@@ -250,6 +280,21 @@ fn run_interactive_setup() -> Result<Config> {
         "3" => SecondButtonMode::Lyrics,
         "4" => SecondButtonMode::None,
         _ => SecondButtonMode::Songlink,
+    };
+
+    println!("\nAnimated 'Listening' equalizer badge theme (corner of album cover):");
+    println!("  1) Apple Music Red/Pink GIF [Default]");
+    println!("  2) Neon Purple/Cyan GIF");
+    println!("  3) Emerald Green GIF");
+    println!("  4) Minimal White GIF");
+    println!("  5) None");
+    let badge_choice = prompt_line("Choose [1-5, Enter=1]: ")?;
+    cfg.badge_theme = match badge_choice.as_str() {
+        "2" => BadgeTheme::Neon,
+        "3" => BadgeTheme::Emerald,
+        "4" => BadgeTheme::Mono,
+        "5" => BadgeTheme::None,
+        _ => BadgeTheme::Apple,
     };
 
     let saved_path = cfg.save()?;
@@ -396,6 +441,10 @@ fn main() -> Result<()> {
                 show_paused_badge,
                 track_stats,
                 status_display,
+                badge_theme,
+                details_format,
+                state_format,
+                album_format,
                 fallback_image,
                 small_image,
             } => {
@@ -448,6 +497,18 @@ fn main() -> Result<()> {
                 }
                 if let Some(v) = status_display {
                     cfg.status_display = v.into();
+                }
+                if let Some(v) = badge_theme {
+                    cfg.badge_theme = v.into();
+                }
+                if let Some(v) = details_format {
+                    cfg.details_format = v;
+                }
+                if let Some(v) = state_format {
+                    cfg.state_format = v;
+                }
+                if let Some(v) = album_format {
+                    cfg.album_format = v;
                 }
                 if let Some(v) = fallback_image {
                     cfg.fallback_image = v;

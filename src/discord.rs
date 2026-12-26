@@ -198,6 +198,118 @@ pub fn is_discord_running() -> bool {
     open_ipc_socket().is_ok()
 }
 
+/// Render a user-defined Discord display template with track & artwork placeholders.
+/// Automatically cleans empty parentheses/brackets and dangling separators when metadata is missing.
+pub fn render_template(
+    template: &str,
+    track: &TrackInfo,
+    artwork: &ArtworkMetadata,
+    config: &Config,
+) -> String {
+    let title = track.title.trim();
+    let artist = if track.artist.trim().is_empty() {
+        "Apple Music"
+    } else {
+        track.artist.trim()
+    };
+    let album = track.album.trim();
+
+    let year = if config.show_album_metadata {
+        artwork.release_year.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let year_paren = if year.is_empty() {
+        String::new()
+    } else {
+        format!(" ({year})")
+    };
+
+    let genre = if config.show_album_metadata {
+        artwork.genre.as_deref().unwrap_or("")
+    } else {
+        ""
+    };
+    let genre_bullet = if genre.is_empty() {
+        String::new()
+    } else {
+        format!(" • {genre}")
+    };
+
+    let explicit = if artwork.is_explicit && config.show_explicit_badge {
+        " 🅴"
+    } else {
+        ""
+    };
+
+    let (state_word, state_icon) = match track.state {
+        PlaybackState::Playing => ("Playing", "▶"),
+        PlaybackState::Paused => ("Paused", "⏸"),
+        PlaybackState::Stopped => ("Stopped", "■"),
+    };
+
+    let duration = if track.duration_secs > 0.0 {
+        let total = track.duration_secs.round() as u64;
+        format!("{:02}:{:02}", total / 60, total % 60)
+    } else {
+        String::new()
+    };
+
+    let rendered = template
+        .replace("{title}", title)
+        .replace("{artist}", artist)
+        .replace("{album}", album)
+        .replace("{year_paren}", &year_paren)
+        .replace("{year}", year)
+        .replace("{genre_bullet}", &genre_bullet)
+        .replace("{genre}", genre)
+        .replace("{explicit}", explicit)
+        .replace("{state_icon}", state_icon)
+        .replace("{state}", state_word)
+        .replace("{duration}", &duration);
+
+    clean_rendered_template(&rendered)
+}
+
+fn clean_rendered_template(input: &str) -> String {
+    let mut s = input
+        .replace("()", "")
+        .replace("[]", "")
+        .replace("( )", "")
+        .replace("[ ]", "");
+
+    // Collapse multiple spaces into one
+    s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    // Collapse adjacent separators left behind when a middle variable (e.g. {genre}) was empty
+    loop {
+        let before = s.clone();
+        for pair in [
+            ("• •", "•"),
+            ("— •", "•"),
+            ("• —", "—"),
+            ("— —", "—"),
+            ("- •", "•"),
+            ("• -", "-"),
+            ("| |", "|"),
+        ] {
+            s = s.replace(pair.0, pair.1);
+        }
+        for sep in ["•", "—", "–", "-", "|", "/"] {
+            if let Some(rest) = s.strip_prefix(sep) {
+                s = rest.trim().to_string();
+            }
+            if let Some(rest) = s.strip_suffix(sep) {
+                s = rest.trim().to_string();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
 /// Format album hover tooltip with optional release year & genre.
 pub fn format_album_tooltip(track: &TrackInfo, artwork: &ArtworkMetadata, enrich: bool) -> String {
     let base_album = track.album.trim();
@@ -224,22 +336,29 @@ pub fn build_activity_payload(
     artwork: &ArtworkMetadata,
     config: &Config,
 ) -> Value {
-    let raw_title = if artwork.is_explicit && config.show_explicit_badge {
-        format!("{} 🅴", track.title.trim())
+    let details_tpl = if config.details_format.trim().is_empty() {
+        "{title}{explicit}"
     } else {
-        track.title.trim().to_string()
+        config.details_format.as_str()
     };
-    let details = sanitize_discord_field(&raw_title, "Unknown Track");
+    let raw_details = render_template(details_tpl, track, artwork, config);
+    let details = sanitize_discord_field(&raw_details, "Unknown Track");
 
-    let base_artist = if track.artist.trim().is_empty() {
-        "Apple Music"
+    let state_tpl = if config.state_format.trim().is_empty() {
+        "{artist}"
     } else {
-        track.artist.trim()
+        config.state_format.as_str()
     };
-    let raw_state = if track.state == PlaybackState::Paused && config.show_paused_badge {
-        format!("⏸ {base_artist} • Paused")
+    let rendered_state = render_template(state_tpl, track, artwork, config);
+    let state_has_status_placeholder =
+        state_tpl.contains("{state}") || state_tpl.contains("{state_icon}");
+    let raw_state = if track.state == PlaybackState::Paused
+        && config.show_paused_badge
+        && !state_has_status_placeholder
+    {
+        format!("⏸ {rendered_state} • Paused")
     } else {
-        base_artist.to_string()
+        rendered_state
     };
     let state = sanitize_discord_field(&raw_state, "Apple Music");
 
@@ -307,7 +426,13 @@ pub fn build_activity_payload(
         assets.insert("large_image".to_string(), json!(img));
     }
 
-    let large_text = format_album_tooltip(track, artwork, config.show_album_metadata);
+    let album_tpl = if config.album_format.trim().is_empty() {
+        "{album}{year_paren}{genre_bullet}"
+    } else {
+        config.album_format.as_str()
+    };
+    let rendered_album = render_template(album_tpl, track, artwork, config);
+    let large_text = sanitize_discord_field(&rendered_album, "Apple Music");
     assets.insert("large_text".to_string(), json!(large_text));
 
     if let Some(url) = artwork
@@ -318,10 +443,21 @@ pub fn build_activity_payload(
         assets.insert("large_url".to_string(), json!(url));
     }
 
-    if !config.small_image.trim().is_empty() {
-        assets.insert("small_image".to_string(), json!(config.small_image.trim()));
+    // Small badge: custom small_image overrides built-in animated equalizer GIF / pause icon.
+    let effective_small_image = if !config.small_image.trim().is_empty() {
+        Some(config.small_image.trim().to_string())
+    } else {
+        match track.state {
+            PlaybackState::Playing => config.badge_theme.playing_badge_url(),
+            PlaybackState::Paused => config.badge_theme.paused_badge_url(),
+            PlaybackState::Stopped => None,
+        }
+    };
+
+    if let Some(small_img) = effective_small_image {
+        assets.insert("small_image".to_string(), json!(small_img));
         let small_text = match track.state {
-            PlaybackState::Playing => "Playing on Apple Music",
+            PlaybackState::Playing => "Listening on Apple Music",
             PlaybackState::Paused => "Paused on Apple Music",
             PlaybackState::Stopped => "Apple Music",
         };
@@ -517,7 +653,41 @@ mod tests {
             payload["buttons"][1]["url"],
             "https://song.link/https://music.apple.com/us/album/starboy/1440871397?i=1440871398"
         );
+        assert!(payload["assets"]["small_image"]
+            .as_str()
+            .unwrap()
+            .ends_with("eq-apple.gif"));
         assert!(payload["timestamps"]["start"].is_i64());
         assert!(payload["timestamps"]["end"].is_i64());
+    }
+
+    #[test]
+    fn renders_custom_format_templates_and_cleans_missing_fields() {
+        let track = TrackInfo {
+            title: "My Demo".into(),
+            artist: "Indie Dev".into(),
+            album: "Vault".into(),
+            duration_secs: 185.0,
+            position_secs: 12.0,
+            state: PlaybackState::Playing,
+            artwork_url: None,
+            track_url: None,
+            source: "test".into(),
+        };
+        let empty_art = ArtworkMetadata::default();
+        let cfg = Config {
+            details_format: "♫ {title} ({year})".into(),
+            state_format: "{artist} — {genre} • {duration}".into(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            render_template(&cfg.details_format, &track, &empty_art, &cfg),
+            "♫ My Demo"
+        );
+        assert_eq!(
+            render_template(&cfg.state_format, &track, &empty_art, &cfg),
+            "Indie Dev • 03:05"
+        );
     }
 }

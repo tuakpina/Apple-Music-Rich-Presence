@@ -62,6 +62,24 @@ pub struct Config {
     /// Track local listening statistics (`apple-music-rpc stats`).
     pub track_stats: bool,
 
+    /// Animated "Listening" small badge theme shown on the corner of album art:
+    /// - "apple"   -> Apple Music crimson/pink animated equalizer GIF (default)
+    /// - "neon"    -> Purple/cyan animated neon equalizer GIF
+    /// - "emerald" -> Emerald green animated equalizer GIF
+    /// - "mono"    -> Minimal white animated equalizer GIF
+    /// - "none"    -> Disabled
+    pub badge_theme: BadgeTheme,
+
+    /// Custom template for Discord line 1 (details).
+    /// Variables: {title}, {artist}, {album}, {year}, {year_paren}, {genre}, {genre_bullet}, {explicit}, {state}, {state_icon}, {duration}
+    pub details_format: String,
+
+    /// Custom template for Discord line 2 (state).
+    pub state_format: String,
+
+    /// Custom template for album cover hover tooltip (large_text).
+    pub album_format: String,
+
     /// Fallback asset key or HTTPS URL when album art cannot be resolved.
     pub fallback_image: String,
 
@@ -105,6 +123,39 @@ pub enum SecondButtonMode {
     None,
 }
 
+const BADGE_BASE_URL: &str =
+    "https://raw.githubusercontent.com/tuakpina/Apple-Music-Rich-Presence/main/assets/badges";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BadgeTheme {
+    Apple,
+    Neon,
+    Emerald,
+    Mono,
+    None,
+}
+
+impl BadgeTheme {
+    pub fn playing_badge_url(self) -> Option<String> {
+        let file = match self {
+            BadgeTheme::Apple => "eq-apple.gif",
+            BadgeTheme::Neon => "eq-neon.gif",
+            BadgeTheme::Emerald => "eq-emerald.gif",
+            BadgeTheme::Mono => "eq-mono.gif",
+            BadgeTheme::None => return None,
+        };
+        Some(format!("{BADGE_BASE_URL}/{file}"))
+    }
+
+    pub fn paused_badge_url(self) -> Option<String> {
+        match self {
+            BadgeTheme::None => None,
+            _ => Some(format!("{BADGE_BASE_URL}/paused.png")),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -122,6 +173,10 @@ impl Default for Config {
             show_explicit_badge: true,
             show_paused_badge: true,
             track_stats: true,
+            badge_theme: BadgeTheme::Apple,
+            details_format: "{title}{explicit}".to_string(),
+            state_format: "{artist}".to_string(),
+            album_format: "{album}{year_paren}{genre_bullet}".to_string(),
             fallback_image: DEFAULT_FALLBACK_IMAGE.to_string(),
             small_image: String::new(),
             status_display: StatusDisplayMode::Artist,

@@ -5,6 +5,11 @@
 ## Öne Çıkan Özellikler
 
 - **Gerçek "Listening to" Görünümü:** Discord Activity Type `2` (*Listening*) + canlı ilerleme çubuğu (progress bar) + üye listesinde özel görünüm (`Artist` / `Track` / `Apple Music`)
+- **Hareketli "Dinliyor" Equalizer GIF Rozeti:**
+  - Şarkı çalarken albüm kapağının köşesinde canlı hareketli ses dalgası GIF animasyonu oynar (`apple`, `neon`, `emerald`, `mono` veya `none`)
+  - Şarkı duraklatıldığında otomatik olarak zarif Pause rozetine döner
+- **Özel Metin Şablonları (`--details-format`, `--state-format`, `--album-format`):**
+  - Discord'daki tüm metin satırlarını `{title}`, `{artist}`, `{album}`, `{year}`, `{genre}`, `{explicit}`, `{duration}`, `{state_icon}` değişkenleriyle istediğin gibi biçimlendir
 - **Dışarıdan Eklenen Şarkılar & Özel Kapaklar (Custom Artwork):**
   - Apple Music'e kendi eklediğin MP3/M4A dosyalarının veya **sonradan adını/kapağını değiştirdiğin** şarkıların **birebir kendi kapağını ve ismini** gösterir
   - Kapak görseli doğrudan Apple Music'ten (`Music.app` / Windows SMTC / Linux MPRIS) çekilir, SHA-256 ile önbelleklenir (her görsel yalnızca 1 kez yüklenir) ve çalarken kapağı değiştirirsen canlı olarak güncellenir
@@ -117,6 +122,12 @@ apple-music-rpc config set --status-display artist
 
 # Albüm yılı/türü veya explicit (🅴) rozetini aç/kapa
 apple-music-rpc config set --show-album-metadata true --show-explicit-badge true
+
+# Hareketli equalizer rozet teması: apple | neon | emerald | mono | none
+apple-music-rpc config set --badge-theme apple
+
+# Özel metin şablonları
+apple-music-rpc config set --details-format "♫ {title}{explicit}" --state-format "{artist} • {duration}"
 
 # Özel/yerel kapak önceliği ve yüklemesi (varsayılan: ikisi de true)
 apple-music-rpc config set --prefer-local-artwork true --upload-local-artwork true
