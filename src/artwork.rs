@@ -11,8 +11,8 @@ use tracing::{debug, info, warn};
 
 const CACHE_HIT_TTL_SECS: u64 = 30 * 24 * 3600; // 30 days
 const CACHE_MISS_TTL_SECS: u64 = 6 * 3600; // 6 hours
-/// litterbox.catbox.moe retains files for 72h; refresh after 60h so images never expire.
-const LOCAL_UPLOAD_TTL_SECS: u64 = 60 * 3600;
+/// Public upload key documented on https://freeimage.host/page/api
+const FREEIMAGE_PUBLIC_KEY: &str = "6d207e02198a847aa98d0a2a901485a5";
 const MAX_CACHE_ENTRIES: usize = 2000;
 const MIN_ITUNES_MATCH_SCORE: i32 = 65;
 
@@ -20,6 +20,27 @@ const MIN_ITUNES_MATCH_SCORE: i32 = 65;
 struct LocalUploadEntry {
     url: String,
     uploaded_at_unix: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct FreeImageResponse {
+    image: Option<FreeImageItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FreeImageItem {
+    url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PomfResponse {
+    #[serde(default)]
+    files: Vec<PomfFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PomfFile {
+    url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,7 +95,7 @@ impl ArtworkResolver {
         let cache_path = cache_dir.as_ref().map(|d| d.join("artwork_cache_v2.json"));
         let local_cache_path = cache_dir
             .as_ref()
-            .map(|d| d.join("local_artwork_cache_v2.json"));
+            .map(|d| d.join("local_artwork_cache_v3.json"));
 
         let cache = cache_path
             .as_ref()
@@ -179,10 +200,8 @@ impl ArtworkResolver {
         let now = now_unix();
 
         if let Some(existing) = self.local_uploads.get(&hash) {
-            if now.saturating_sub(existing.uploaded_at_unix) < LOCAL_UPLOAD_TTL_SECS {
-                debug!(hash = %&hash[..12], url = %existing.url, "Using cached uploaded custom artwork");
-                return Some(existing.url.clone());
-            }
+            debug!(hash = %&hash[..12], url = %existing.url, "Using cached uploaded custom artwork");
+            return Some(existing.url.clone());
         }
 
         let (ext, mime) = detect_image_format(bytes);
@@ -194,9 +213,12 @@ impl ArtworkResolver {
             "Uploading local/custom Apple Music artwork for Discord"
         );
 
-        // Use litterbox.catbox.moe (72h retention) which is verified HTTP 200 on Discord's
-        // media.discordapp.net external proxy (unlike files.catbox.moe which returns 502).
-        if let Some(url) = self.upload_to_litterbox(bytes, &filename, mime) {
+        // Both hosts are verified HTTP 200 through Discord's media.discordapp.net proxy.
+        let uploaded = self
+            .upload_to_freeimage(bytes)
+            .or_else(|| self.upload_to_pomf2(bytes, &filename, mime));
+
+        if let Some(url) = uploaded {
             info!(url = %url, "Uploaded custom artwork successfully");
             self.local_uploads.insert(
                 hash,
@@ -209,38 +231,62 @@ impl ArtworkResolver {
             return Some(url);
         }
 
-        warn!("Failed to upload local/custom artwork to image host");
+        warn!("Failed to upload local/custom artwork to image hosts");
         None
     }
 
-    fn upload_to_litterbox(&self, bytes: &[u8], filename: &str, mime: &str) -> Option<String> {
+    fn upload_to_freeimage(&self, bytes: &[u8]) -> Option<String> {
+        let b64 = encode_base64(bytes);
+        let resp = self
+            .upload_client
+            .post("https://freeimage.host/api/1/upload")
+            .form(&[
+                ("key", FREEIMAGE_PUBLIC_KEY),
+                ("action", "upload"),
+                ("format", "json"),
+                ("source", b64.as_str()),
+            ])
+            .send()
+            .ok()?;
+
+        if !resp.status().is_success() {
+            debug!(status = %resp.status(), "freeimage.host upload returned non-success status");
+            return None;
+        }
+
+        let parsed = resp.json::<FreeImageResponse>().ok()?;
+        let url = parsed.image.and_then(|img| img.url)?;
+        if url.starts_with("https://") {
+            Some(url)
+        } else {
+            None
+        }
+    }
+
+    fn upload_to_pomf2(&self, bytes: &[u8], filename: &str, mime: &str) -> Option<String> {
         let part = multipart::Part::bytes(bytes.to_vec())
             .file_name(filename.to_string())
             .mime_str(mime)
             .ok()?;
-        let form = multipart::Form::new()
-            .text("reqtype", "fileupload")
-            .text("time", "72h")
-            .part("fileToUpload", part);
+        let form = multipart::Form::new().part("files[]", part);
 
         let resp = self
             .upload_client
-            .post("https://litterbox.catbox.moe/resources/internals/api.php")
+            .post("https://pomf2.lain.la/upload.php")
             .multipart(form)
             .send()
             .ok()?;
 
         if !resp.status().is_success() {
-            debug!(status = %resp.status(), "litterbox upload returned non-success status");
+            debug!(status = %resp.status(), "pomf2.lain.la upload returned non-success status");
             return None;
         }
 
-        let body = resp.text().ok()?;
-        let trimmed = body.trim();
-        if trimmed.starts_with("https://") {
-            Some(trimmed.to_string())
+        let parsed = resp.json::<PomfResponse>().ok()?;
+        let url = parsed.files.into_iter().next().and_then(|f| f.url)?;
+        if url.starts_with("https://") {
+            Some(url)
         } else {
-            debug!(response = %trimmed, "Unexpected litterbox upload response");
             None
         }
     }
@@ -381,6 +427,31 @@ pub fn hash_artwork_bytes(bytes: &[u8]) -> String {
         hex.push_str(&format!("{b:02x}"));
     }
     hex
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 pub fn detect_image_format(bytes: &[u8]) -> (&'static str, &'static str) {
