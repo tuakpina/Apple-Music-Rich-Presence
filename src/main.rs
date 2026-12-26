@@ -210,6 +210,8 @@ impl From<CliBadgeTheme> for BadgeTheme {
 enum ServiceAction {
     /// Install and start the OS autostart background service (launchd / systemd / Windows Startup)
     Install,
+    /// Restart the OS autostart background service cleanly
+    Restart,
     /// Stop and remove the OS autostart background service
     Uninstall,
     /// Show whether the background service is installed and running
@@ -553,6 +555,7 @@ fn main() -> Result<()> {
 
         Commands::Service { action } => match action {
             ServiceAction::Install => service::install(),
+            ServiceAction::Restart => service::restart(),
             ServiceAction::Uninstall => service::uninstall(),
             ServiceAction::Status => {
                 println!("{}", service::status()?);

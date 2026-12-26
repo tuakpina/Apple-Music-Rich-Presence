@@ -5,10 +5,12 @@ use crate::models::{PlaybackState, TrackInfo};
 use crate::player::create_player;
 use crate::stats::StatsTracker;
 use anyhow::Result;
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tracing::{debug, info, warn};
 
 const SEEK_DRIFT_THRESHOLD_SECS: f64 = 4.0;
@@ -46,7 +48,11 @@ impl PublishedState {
     }
 }
 
-pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+pub fn run_daemon(initial_config: Config, initial_client_id: String) -> Result<()> {
     let running = Arc::new(AtomicBool::new(true));
     let running_flag = Arc::clone(&running);
 
@@ -55,8 +61,13 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
         running_flag.store(false, Ordering::SeqCst);
     })?;
 
+    let mut config = initial_config;
+    let mut active_client_id = initial_client_id;
+    let config_path = Config::config_path().ok();
+    let mut last_config_mtime = config_path.as_deref().and_then(file_mtime);
+
     let mut player = create_player(config.extra_sources.clone());
-    let mut discord = DiscordIpcClient::new(client_id);
+    let mut discord = DiscordIpcClient::new(active_client_id.clone());
     let mut artwork = ArtworkResolver::new();
     let mut stats = StatsTracker::load();
     let mut last_published: Option<PublishedState> = None;
@@ -66,18 +77,59 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
     let mut reconnect_backoff_secs: u64 = 2;
     let mut next_reconnect_at = Instant::now();
 
-    let poll_secs = config.poll_interval_secs.max(1);
-    let poll_interval = Duration::from_secs(poll_secs);
-
     info!(
         backend = player.backend_name(),
-        poll_secs = poll_secs,
+        poll_secs = config.poll_interval_secs.max(1),
         second_button = ?config.second_button,
+        badge_theme = ?config.badge_theme,
         prefer_local_artwork = config.prefer_local_artwork,
         "Apple Music Rich Presence started"
     );
 
     while running.load(Ordering::SeqCst) {
+        // Hot-reload config.toml whenever modified (e.g. from the Control Center UI or CLI)
+        // without restarting the service or dropping the Discord connection.
+        if let Some(ref cfg_path) = config_path {
+            let current_mtime = file_mtime(cfg_path);
+            if current_mtime != last_config_mtime {
+                last_config_mtime = current_mtime;
+                match Config::load_from(cfg_path) {
+                    Ok(new_cfg) => {
+                        let new_id = new_cfg
+                            .effective_client_id(None)
+                            .unwrap_or_else(|| active_client_id.clone());
+
+                        if new_cfg.extra_sources != config.extra_sources {
+                            player = create_player(new_cfg.extra_sources.clone());
+                        }
+                        if new_id != active_client_id {
+                            info!("Discord Application ID changed; reconnecting IPC");
+                            discord.disconnect();
+                            active_client_id = new_id;
+                            discord = DiscordIpcClient::new(active_client_id.clone());
+                            next_reconnect_at = Instant::now();
+                            reconnect_backoff_secs = 2;
+                        }
+
+                        config = new_cfg;
+                        last_published = None;
+                        last_artwork_check = None;
+                        info!(
+                            badge_theme = ?config.badge_theme,
+                            second_button = ?config.second_button,
+                            "Hot-reloaded config.toml"
+                        );
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "Failed to hot-reload config.toml; keeping current settings");
+                    }
+                }
+            }
+        }
+
+        let poll_secs = config.poll_interval_secs.max(1);
+        let poll_interval = Duration::from_secs(poll_secs);
+
         let track_opt = match player.current_track() {
             Ok(track) => track.filter(|t| t.is_valid()),
             Err(err) => {
@@ -135,14 +187,24 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
                 last_published = None;
                 last_artwork_check = None;
             }
-            sleep_interruptible(poll_interval, &running);
+            sleep_interruptible(
+                poll_interval,
+                &running,
+                config_path.as_deref(),
+                last_config_mtime,
+            );
             continue;
         }
 
         // Ensure Discord IPC is connected (with exponential backoff when Discord is closed).
         if !discord.is_connected() {
             if Instant::now() < next_reconnect_at {
-                sleep_interruptible(poll_interval, &running);
+                sleep_interruptible(
+                    poll_interval,
+                    &running,
+                    config_path.as_deref(),
+                    last_config_mtime,
+                );
                 continue;
             }
             match discord.connect() {
@@ -161,7 +223,12 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
                     next_reconnect_at =
                         Instant::now() + Duration::from_secs(reconnect_backoff_secs);
                     reconnect_backoff_secs = (reconnect_backoff_secs * 2).min(30);
-                    sleep_interruptible(poll_interval, &running);
+                    sleep_interruptible(
+                        poll_interval,
+                        &running,
+                        config_path.as_deref(),
+                        last_config_mtime,
+                    );
                     continue;
                 }
             }
@@ -202,8 +269,6 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
             };
 
             if needs_push {
-                // If an update was triggered by seek/pause between recheck intervals,
-                // read local artwork bytes so the exact cover stays intact.
                 if config.upload_local_artwork && local_bytes.is_none() {
                     if let Ok(Some(bytes)) = player.current_artwork_bytes() {
                         checked_hash = Some(hash_artwork_bytes(&bytes));
@@ -243,7 +308,12 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
             }
         }
 
-        sleep_interruptible(poll_interval, &running);
+        sleep_interruptible(
+            poll_interval,
+            &running,
+            config_path.as_deref(),
+            last_config_mtime,
+        );
     }
 
     if config.track_stats {
@@ -257,10 +327,21 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
     Ok(())
 }
 
-fn sleep_interruptible(total: Duration, running: &AtomicBool) {
-    let step = Duration::from_millis(200);
+/// Sleeps up to `total`, waking up immediately on Ctrl+C/SIGTERM or when `config.toml` changes.
+fn sleep_interruptible(
+    total: Duration,
+    running: &AtomicBool,
+    config_path: Option<&Path>,
+    known_mtime: Option<SystemTime>,
+) {
+    let step = Duration::from_millis(250);
     let mut elapsed = Duration::ZERO;
     while elapsed < total && running.load(Ordering::SeqCst) {
+        if let Some(path) = config_path {
+            if file_mtime(path) != known_mtime {
+                break;
+            }
+        }
         let remaining = total.saturating_sub(elapsed);
         let chunk = remaining.min(step);
         thread::sleep(chunk);

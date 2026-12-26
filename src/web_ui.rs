@@ -1,6 +1,7 @@
 use crate::artwork::ArtworkResolver;
 use crate::config::{is_valid_discord_client_id, Config};
 use crate::discord::is_discord_running;
+use crate::models::TrackInfo;
 use crate::player::{create_player, MediaPlayer};
 use crate::service;
 use crate::stats::StatsTracker;
@@ -10,6 +11,7 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 use tracing::{info, warn};
 
@@ -18,12 +20,28 @@ const APPLE_MUSIC_PNG: &[u8] = include_bytes!("../assets/badges/apple-music.png"
 const DEFAULT_PORT: u16 = 39420;
 const DISCORD_DEV_PORTAL_URL: &str = "https://discord.com/developers/applications";
 
-pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
-    let bind_addr = match port {
-        Some(p) => format!("127.0.0.1:{p}"),
-        None => format!("127.0.0.1:{DEFAULT_PORT}"),
-    };
+struct CachedUiArtwork {
+    identity_key: String,
+    config_revision: u64,
+    fetched_at: Instant,
+    payload: serde_json::Value,
+}
 
+pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
+    let target_port = port.unwrap_or(DEFAULT_PORT);
+    let default_url = format!("http://127.0.0.1:{target_port}");
+
+    // Single-instance check: if our Control Center UI is already running on target_port,
+    // simply open it in the browser instead of spawning a duplicate server.
+    if port.is_none() && is_existing_ui_running(target_port) {
+        println!("Apple Music RPC Control Center is already running at: {default_url}");
+        if open_in_browser {
+            open_browser(&default_url);
+        }
+        return Ok(());
+    }
+
+    let bind_addr = format!("127.0.0.1:{target_port}");
     let server = Server::http(&bind_addr)
         .or_else(|_| Server::http("127.0.0.1:0"))
         .map_err(|e| anyhow::anyhow!("Failed to start local Control Center HTTP server: {e}"))?;
@@ -51,9 +69,11 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
     let cfg = Config::load().unwrap_or_default();
     let mut player: Box<dyn MediaPlayer> = create_player(cfg.extra_sources.clone());
     let mut resolver = ArtworkResolver::new();
+    let mut cached_artwork: Option<CachedUiArtwork> = None;
+    let mut config_revision: u64 = 0;
 
     while running.load(Ordering::SeqCst) {
-        let req = match server.recv_timeout(std::time::Duration::from_millis(300)) {
+        let req = match server.recv_timeout(Duration::from_millis(250)) {
             Ok(Some(r)) => r,
             Ok(None) => continue,
             Err(err) => {
@@ -66,9 +86,14 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
         let path = req.url().split('?').next().unwrap_or("/").to_string();
 
         match (method, path.as_str()) {
+            (Method::Get, "/api/ping") => {
+                let _ = req.respond(json_response(200, &json!({ "app": "apple-music-rpc" })));
+            }
+
             (Method::Get, "/") | (Method::Get, "/index.html") => {
                 let resp = Response::from_string(INDEX_HTML)
-                    .with_header(header("Content-Type", "text/html; charset=utf-8"));
+                    .with_header(header("Content-Type", "text/html; charset=utf-8"))
+                    .with_header(header("Cache-Control", "no-store"));
                 let _ = req.respond(resp);
             }
 
@@ -80,7 +105,12 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
             }
 
             (Method::Get, "/api/state") => {
-                let body = build_state_json(&mut *player, &mut resolver);
+                let body = build_state_json(
+                    &mut *player,
+                    &mut resolver,
+                    &mut cached_artwork,
+                    config_revision,
+                );
                 let _ = req.respond(json_response(200, &body));
             }
 
@@ -90,7 +120,7 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
                 if let Err(err) = req.as_reader().read_to_string(&mut body) {
                     let _ = req.respond(json_response(
                         400,
-                        &json!({ "error": format!("Invalid request body: {err}") }),
+                        &json!({ "error": format!("Geçersiz istek gövdesi: {err}") }),
                     ));
                     continue;
                 }
@@ -117,21 +147,29 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
                             continue;
                         }
 
-                        // Restart background service automatically if installed so changes hit Discord immediately.
-                        let mut restarted = false;
+                        // Invalidate UI artwork cache so preview reflects new config immediately.
+                        config_revision += 1;
+                        cached_artwork = None;
+
+                        // The background daemon hot-reloads config.toml within ~250ms WITHOUT
+                        // stopping or disconnecting from Discord! If the service is installed
+                        // but stopped, start it cleanly.
+                        let mut live_applied = false;
                         if let Ok(info) = service::status_info() {
-                            if info.installed && service::install().is_ok() {
-                                restarted = true;
+                            if info.running {
+                                live_applied = true;
+                            } else if info.installed && service::restart().is_ok() {
+                                live_applied = true;
                             }
                         }
 
                         info!(
-                            restarted = restarted,
-                            "Updated configuration via Control Center UI"
+                            live_applied = live_applied,
+                            "Saved configuration via Control Center UI"
                         );
                         let _ = req.respond(json_response(
                             200,
-                            &json!({ "ok": true, "restarted": restarted }),
+                            &json!({ "ok": true, "live_applied": live_applied }),
                         ));
                     }
                     Err(err) => {
@@ -143,26 +181,35 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
                 }
             }
 
-            (Method::Post, "/api/service/install") | (Method::Post, "/api/service/restart") => {
-                let is_restart = path.ends_with("restart");
-                match service::install() {
-                    Ok(()) => {
-                        let msg = if is_restart {
-                            "Arka plan servisi yeniden başlatıldı!"
-                        } else {
-                            "Arka plan servisi kuruldu ve başlatıldı!"
-                        };
-                        let _ =
-                            req.respond(json_response(200, &json!({ "ok": true, "message": msg })));
-                    }
-                    Err(err) => {
-                        let _ = req.respond(json_response(
-                            500,
-                            &json!({ "error": format!("Servis başlatılamadı: {err}") }),
-                        ));
-                    }
+            (Method::Post, "/api/service/install") => match service::install() {
+                Ok(()) => {
+                    let _ = req.respond(json_response(
+                        200,
+                        &json!({ "ok": true, "message": "Arka plan servisi kuruldu ve başlatıldı!" }),
+                    ));
                 }
-            }
+                Err(err) => {
+                    let _ = req.respond(json_response(
+                        500,
+                        &json!({ "error": format!("Servis başlatılamadı: {err}") }),
+                    ));
+                }
+            },
+
+            (Method::Post, "/api/service/restart") => match service::restart() {
+                Ok(()) => {
+                    let _ = req.respond(json_response(
+                        200,
+                        &json!({ "ok": true, "message": "Arka plan servisi yeniden başlatıldı!" }),
+                    ));
+                }
+                Err(err) => {
+                    let _ = req.respond(json_response(
+                        500,
+                        &json!({ "error": format!("Servis yeniden başlatılamadı: {err}") }),
+                    ));
+                }
+            },
 
             (Method::Post, "/api/service/uninstall") => match service::uninstall() {
                 Ok(()) => {
@@ -211,34 +258,83 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
     Ok(())
 }
 
+fn is_existing_ui_running(port: u16) -> bool {
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_millis(400))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let url = format!("http://127.0.0.1:{port}/api/ping");
+    match client.get(&url).send() {
+        Ok(resp) if resp.status().is_success() => resp
+            .text()
+            .map(|t| t.contains("apple-music-rpc"))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+fn resolve_ui_artwork(
+    track: &TrackInfo,
+    cfg: &Config,
+    player: &mut dyn MediaPlayer,
+    resolver: &mut ArtworkResolver,
+    cached: &mut Option<CachedUiArtwork>,
+    config_revision: u64,
+) -> serde_json::Value {
+    let key = track.identity_key();
+    if let Some(entry) = cached.as_ref() {
+        if entry.identity_key == key
+            && entry.config_revision == config_revision
+            && entry.fetched_at.elapsed() < Duration::from_secs(15)
+        {
+            return entry.payload.clone();
+        }
+    }
+
+    let local_bytes = if cfg.upload_local_artwork {
+        player.current_artwork_bytes().ok().flatten()
+    } else {
+        None
+    };
+    let meta = resolver.resolve_with_local(track, local_bytes.as_deref(), cfg);
+    let payload = json!({
+        "artwork_url": meta.artwork_url,
+        "track_url": meta.track_url,
+        "artist_url": meta.artist_url,
+        "release_year": meta.release_year,
+        "genre": meta.genre,
+        "is_explicit": meta.is_explicit,
+        "dominant_color_hex": meta.dominant_color_hex,
+        "dynamic_playing_badge_url": meta.dynamic_playing_badge_url,
+        "dynamic_paused_badge_url": meta.dynamic_paused_badge_url,
+    });
+
+    *cached = Some(CachedUiArtwork {
+        identity_key: key,
+        config_revision,
+        fetched_at: Instant::now(),
+        payload: payload.clone(),
+    });
+    payload
+}
+
 fn build_state_json(
     player: &mut dyn MediaPlayer,
     resolver: &mut ArtworkResolver,
+    cached_artwork: &mut Option<CachedUiArtwork>,
+    config_revision: u64,
 ) -> serde_json::Value {
     let cfg = Config::load().unwrap_or_default();
     let svc_info = service::status_info().ok();
     let discord_up = is_discord_running();
 
     let track = player.current_track().ok().flatten();
-    let artwork = track.as_ref().map(|t| {
-        let local_bytes = if cfg.upload_local_artwork {
-            player.current_artwork_bytes().ok().flatten()
-        } else {
-            None
-        };
-        let meta = resolver.resolve_with_local(t, local_bytes.as_deref(), &cfg);
-        json!({
-            "artwork_url": meta.artwork_url,
-            "track_url": meta.track_url,
-            "artist_url": meta.artist_url,
-            "release_year": meta.release_year,
-            "genre": meta.genre,
-            "is_explicit": meta.is_explicit,
-            "dominant_color_hex": meta.dominant_color_hex,
-            "dynamic_playing_badge_url": meta.dynamic_playing_badge_url,
-            "dynamic_paused_badge_url": meta.dynamic_paused_badge_url,
-        })
-    });
+    let artwork = track
+        .as_ref()
+        .map(|t| resolve_ui_artwork(t, &cfg, player, resolver, cached_artwork, config_revision));
 
     let stats = StatsTracker::load();
     let logs = svc_info

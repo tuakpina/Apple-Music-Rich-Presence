@@ -22,6 +22,10 @@ pub fn install() -> Result<()> {
     install_for_os(&exe)
 }
 
+pub fn restart() -> Result<()> {
+    restart_for_os()
+}
+
 pub fn uninstall() -> Result<()> {
     uninstall_for_os()
 }
@@ -54,9 +58,25 @@ fn log_path() -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_gui_domain() -> String {
+    use std::process::Command;
+    let uid = Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "501".to_string());
+    format!("gui/{uid}")
+}
+
+#[cfg(target_os = "macos")]
 fn install_for_os(exe: &std::path::Path) -> Result<()> {
     use std::fs;
     use std::process::Command;
+    use std::thread;
+    use std::time::Duration;
 
     let plist = plist_path()?;
     let log = log_path()?;
@@ -99,22 +119,44 @@ fn install_for_os(exe: &std::path::Path) -> Result<()> {
     fs::write(&plist, content)
         .with_context(|| format!("Failed to write LaunchAgent plist to {}", plist.display()))?;
 
-    // Unload existing instance if already loaded (ignore errors if not loaded).
+    let domain = macos_gui_domain();
+    let service_target = format!("{domain}/{SERVICE_LABEL}");
+
+    // Ensure service isn't marked disabled from legacy `unload -w` calls.
     let _ = Command::new("launchctl")
-        .args(["unload", "-w"])
-        .arg(&plist)
+        .args(["enable", &service_target])
         .output();
 
+    // Cleanly bootout any previous registration and wait briefly for launchd to release it.
+    let bootout = Command::new("launchctl")
+        .args(["bootout", &domain])
+        .arg(&plist)
+        .output();
+    if bootout.map(|o| o.status.success()).unwrap_or(false) {
+        thread::sleep(Duration::from_millis(300));
+    }
+
     let out = Command::new("launchctl")
-        .args(["load", "-w"])
+        .args(["bootstrap", &domain])
         .arg(&plist)
         .output()
-        .context("Failed to execute launchctl")?;
+        .context("Failed to execute launchctl bootstrap")?;
 
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        anyhow::bail!("launchctl load failed: {}", stderr.trim());
+        let legacy = Command::new("launchctl")
+            .args(["load", "-w"])
+            .arg(&plist)
+            .output()
+            .context("Failed to execute launchctl load")?;
+        if !legacy.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("launchctl bootstrap failed: {}", stderr.trim());
+        }
     }
+
+    let _ = Command::new("launchctl")
+        .args(["kickstart", "-k", &service_target])
+        .output();
 
     println!(
         "Installed and started macOS LaunchAgent: {}",
@@ -125,12 +167,40 @@ fn install_for_os(exe: &std::path::Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn restart_for_os() -> Result<()> {
+    use std::process::Command;
+
+    let domain = macos_gui_domain();
+    let service_target = format!("{domain}/{SERVICE_LABEL}");
+    let _ = Command::new("launchctl")
+        .args(["enable", &service_target])
+        .output();
+
+    let out = Command::new("launchctl")
+        .args(["kickstart", "-k", &service_target])
+        .output()
+        .context("Failed to execute launchctl kickstart")?;
+
+    if out.status.success() {
+        println!("Restarted macOS LaunchAgent: {SERVICE_LABEL}");
+        return Ok(());
+    }
+
+    install()
+}
+
+#[cfg(target_os = "macos")]
 fn uninstall_for_os() -> Result<()> {
     use std::fs;
     use std::process::Command;
 
     let plist = plist_path()?;
     if plist.exists() {
+        let domain = macos_gui_domain();
+        let _ = Command::new("launchctl")
+            .args(["bootout", &domain])
+            .arg(&plist)
+            .output();
         let _ = Command::new("launchctl")
             .args(["unload", "-w"])
             .arg(&plist)
@@ -258,6 +328,22 @@ WantedBy=default.target
 }
 
 #[cfg(target_os = "linux")]
+fn restart_for_os() -> Result<()> {
+    use std::process::Command;
+
+    let out = Command::new("systemctl")
+        .args(["--user", "restart", &format!("{SERVICE_NAME}.service")])
+        .output()
+        .context("Failed to execute systemctl --user restart")?;
+
+    if out.status.success() {
+        println!("Restarted systemd user service: {SERVICE_NAME}.service");
+        return Ok(());
+    }
+    install()
+}
+
+#[cfg(target_os = "linux")]
 fn uninstall_for_os() -> Result<()> {
     use std::fs;
     use std::process::Command;
@@ -370,6 +456,11 @@ fn install_for_os(exe: &std::path::Path) -> Result<()> {
     println!("Installed Windows Startup entry (HKCU\\...\\Run -> AppleMusicRichPresence)");
     println!("Launcher: {}", vbs_path.display());
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn restart_for_os() -> Result<()> {
+    install()
 }
 
 #[cfg(target_os = "windows")]

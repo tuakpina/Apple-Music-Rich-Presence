@@ -790,7 +790,11 @@
             <strong>"Listen on Apple Music" Butonu</strong>
             <span>Discord kartında doğrudan Apple Music link butonu göster</span>
           </div>
-          <label class="switch"><input type="checkbox" id="show_apple_music_button" onchange="renderLivePreview()" /><span class="slider"></span></label>
+          <label class="switch"><input type="checkbox" id="show_apple_music_button" onchange="markDirty(); renderLivePreview()" /><span class="slider"></span></label>
+        </div>
+
+        <div class="hint" style="margin:-4px 0 12px;padding:9px 12px;border-radius:9px;background:rgba(255,255,255,0.035);border:1px solid var(--border);font-size:12px;color:var(--muted);">
+          ℹ️ <strong>Not:</strong> Discord masaüstü uygulaması <strong>kendi profiline baktığında</strong> Rich Presence butonlarını gizler. Butonlar arkadaşların veya başka bir hesap senin profiline baktığında (veya mobilde) tıklanabilir olarak görünür.
         </div>
 
         <div class="toggle-row">
@@ -974,6 +978,17 @@ let selectedTheme = "dynamic";
 let activeTplInput = null;
 let localProgressSecs = 0;
 let lastProgressTick = Date.now();
+let hasUnsavedChanges = false;
+
+function markDirty() {
+  hasUnsavedChanges = true;
+  document.getElementById("saveBtn").textContent = "Kaydet & Uygula ●";
+}
+
+function clearDirty() {
+  hasUnsavedChanges = false;
+  document.getElementById("saveBtn").textContent = "Kaydet & Uygula";
+}
 
 function initStaticUi() {
   const grid = document.getElementById("themeGrid");
@@ -986,7 +1001,7 @@ function initStaticUi() {
     } else {
       inner = `<div class="eq-mini playing" style="--eq-color:${t.color}"><span></span><span></span><span></span><span></span></div>`;
     }
-    return `<div class="theme-card" data-theme="${t.id}" onclick="selectTheme('${t.id}')">
+    return `<div class="theme-card" data-theme="${t.id}" onclick="selectTheme('${t.id}', true)">
       <div class="theme-preview">${inner}</div>
       <div class="theme-name">${t.name}</div>
     </div>`;
@@ -998,11 +1013,12 @@ function initStaticUi() {
   ).join("");
 }
 
-function selectTheme(id) {
+function selectTheme(id, fromUser) {
   selectedTheme = id;
   document.querySelectorAll(".theme-card").forEach(el => {
     el.classList.toggle("selected", el.dataset.theme === id);
   });
+  if (fromUser) markDirty();
   renderLivePreview();
 }
 
@@ -1074,7 +1090,8 @@ function applyConfigToForm(cfg) {
   document.getElementById("pause_timeout_secs").value = cfg.pause_timeout_secs ?? 30;
   document.getElementById("poll_interval_secs").value = cfg.poll_interval_secs ?? 3;
   document.getElementById("track_stats").checked = !!cfg.track_stats;
-  selectTheme(cfg.badge_theme || "dynamic");
+  selectTheme(cfg.badge_theme || "dynamic", false);
+  clearDirty();
 }
 
 function readFormConfig() {
@@ -1290,7 +1307,12 @@ async function saveConfig() {
     const out = await res.json();
     if (!res.ok) throw new Error(out.error || "Kaydedilemedi");
     currentConfig = cfg;
-    showToast(out.restarted ? "Kaydedildi ve arka plan servisi güncellendi!" : "Ayarlar kaydedildi!");
+    clearDirty();
+    showToast(
+      out.live_applied
+        ? "Kaydedildi! Arka plan servisi kesintisiz güncellendi."
+        : "Ayarlar kaydedildi! (Aktif etmek için servisi başlat)"
+    );
     await fetchState(false);
   } catch (e) {
     showToast("Hata: " + e.message);
@@ -1353,6 +1375,10 @@ setInterval(() => {
 }, 1000);
 
 initStaticUi();
+document.querySelectorAll("input, select").forEach(el => {
+  el.addEventListener("input", markDirty);
+  el.addEventListener("change", markDirty);
+});
 fetchState(true);
 setInterval(() => fetchState(false), 3500);
 </script>
