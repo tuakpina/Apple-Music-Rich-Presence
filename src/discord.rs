@@ -1,5 +1,5 @@
 use crate::artwork::build_lyrics_url;
-use crate::config::{Config, SecondButtonMode};
+use crate::config::{BadgeTheme, Config, SecondButtonMode};
 use crate::models::{ArtworkMetadata, PlaybackState, TrackInfo};
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
@@ -443,9 +443,21 @@ pub fn build_activity_payload(
         assets.insert("large_url".to_string(), json!(url));
     }
 
-    // Small badge: custom small_image overrides built-in animated equalizer GIF / pause icon.
+    // Small badge: custom small_image > dynamic album-color equalizer > static preset theme.
     let effective_small_image = if !config.small_image.trim().is_empty() {
         Some(config.small_image.trim().to_string())
+    } else if config.badge_theme == BadgeTheme::Dynamic {
+        match track.state {
+            PlaybackState::Playing => artwork
+                .dynamic_playing_badge_url
+                .clone()
+                .or_else(|| config.badge_theme.playing_badge_url()),
+            PlaybackState::Paused => artwork
+                .dynamic_paused_badge_url
+                .clone()
+                .or_else(|| config.badge_theme.paused_badge_url()),
+            PlaybackState::Stopped => None,
+        }
     } else {
         match track.state {
             PlaybackState::Playing => config.badge_theme.playing_badge_url(),
@@ -457,8 +469,8 @@ pub fn build_activity_payload(
     if let Some(small_img) = effective_small_image {
         assets.insert("small_image".to_string(), json!(small_img));
         let small_text = match track.state {
-            PlaybackState::Playing => "Listening on Apple Music",
-            PlaybackState::Paused => "Paused on Apple Music",
+            PlaybackState::Playing => "Apple Music • Listening",
+            PlaybackState::Paused => "Apple Music • Paused",
             PlaybackState::Stopped => "Apple Music",
         };
         assets.insert("small_text".to_string(), json!(small_text));
@@ -638,6 +650,7 @@ mod tests {
             genre: Some("R&B/Soul".into()),
             is_explicit: true,
             fetched_at_unix: 0,
+            ..Default::default()
         };
         let cfg = Config::default();
         let payload = build_activity_payload(&track, &art, &cfg);

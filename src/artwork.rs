@@ -1,5 +1,9 @@
-use crate::config::Config;
-use crate::models::{ArtworkMetadata, TrackInfo};
+use crate::config::{BadgeTheme, Config};
+use crate::models::{ArtworkMetadata, PlaybackState, TrackInfo};
+use crate::visualizer::{
+    extract_dominant_color, generate_paused_equalizer_gif, generate_playing_equalizer_gif,
+    DominantColor,
+};
 use reqwest::blocking::{multipart, Client};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -140,7 +144,81 @@ impl ArtworkResolver {
             }
         }
 
+        // Dynamic album-color animated 4-bar equalizer badge (cached by quantized color bucket).
+        if config.badge_theme == BadgeTheme::Dynamic && config.small_image.trim().is_empty() {
+            let dominant = local_bytes
+                .and_then(extract_dominant_color)
+                .or_else(|| {
+                    meta.artwork_url
+                        .as_deref()
+                        .and_then(|u| self.download_bytes(u))
+                        .and_then(|b| extract_dominant_color(&b))
+                })
+                .unwrap_or_default();
+
+            meta.dominant_color_hex = Some(format!(
+                "#{:02X}{:02X}{:02X}",
+                dominant.rgb.0, dominant.rgb.1, dominant.rgb.2
+            ));
+
+            if track.state == PlaybackState::Paused {
+                meta.dynamic_paused_badge_url = self.resolve_dynamic_badge(&dominant, true);
+            } else {
+                meta.dynamic_playing_badge_url = self.resolve_dynamic_badge(&dominant, false);
+            }
+        }
+
         meta
+    }
+
+    fn download_bytes(&self, url: &str) -> Option<Vec<u8>> {
+        let resp = self.client.get(url).send().ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.bytes().ok().map(|b| b.to_vec())
+    }
+
+    fn resolve_dynamic_badge(&mut self, dom: &DominantColor, paused: bool) -> Option<String> {
+        let kind = if paused { "pause" } else { "play" };
+        let cache_key = format!("dyn-eq-v1-{kind}-{}", dom.cache_key);
+        if let Some(existing) = self.local_uploads.get(&cache_key) {
+            debug!(key = %cache_key, url = %existing.url, "Using cached dynamic-color equalizer badge");
+            return Some(existing.url.clone());
+        }
+
+        let gif_bytes = if paused {
+            generate_paused_equalizer_gif(dom.rgb).ok()?
+        } else {
+            generate_playing_equalizer_gif(dom.rgb).ok()?
+        };
+
+        let filename = format!("{cache_key}.gif");
+        info!(
+            color = %format!("#{:02X}{:02X}{:02X}", dom.rgb.0, dom.rgb.1, dom.rgb.2),
+            bucket = %dom.cache_key,
+            size_kb = gif_bytes.len() / 1024,
+            paused = paused,
+            "Generated dynamic-color equalizer GIF; uploading once to cache"
+        );
+
+        let uploaded = self
+            .upload_to_freeimage(&gif_bytes)
+            .or_else(|| self.upload_to_pomf2(&gif_bytes, &filename, "image/gif"));
+
+        if let Some(url) = uploaded {
+            self.local_uploads.insert(
+                cache_key,
+                LocalUploadEntry {
+                    url: url.clone(),
+                    uploaded_at_unix: now_unix(),
+                },
+            );
+            self.persist_local_cache();
+            return Some(url);
+        }
+
+        None
     }
 
     fn resolve_itunes(&mut self, track: &TrackInfo, enabled: bool) -> ArtworkMetadata {
@@ -177,6 +255,7 @@ impl ArtworkResolver {
                     genre: cached.genre.clone(),
                     is_explicit: cached.is_explicit,
                     fetched_at_unix: cached.fetched_at_unix,
+                    ..Default::default()
                 };
             }
         }
@@ -192,6 +271,7 @@ impl ArtworkResolver {
             genre: fetched.genre,
             is_explicit: fetched.is_explicit,
             fetched_at_unix: fetched.fetched_at_unix,
+            ..Default::default()
         }
     }
 
@@ -367,6 +447,7 @@ impl ArtworkResolver {
                         .map(str::to_string),
                     is_explicit,
                     fetched_at_unix: now_unix(),
+                    ..Default::default()
                 }
             }
             None => ArtworkMetadata {

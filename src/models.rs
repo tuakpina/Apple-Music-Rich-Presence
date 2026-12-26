@@ -56,6 +56,15 @@ pub struct ArtworkMetadata {
     pub genre: Option<String>,
     pub is_explicit: bool,
     pub fetched_at_unix: u64,
+    /// Dynamic album-color animated equalizer GIF URL (resolved at runtime, cached by color bucket).
+    #[serde(skip)]
+    pub dynamic_playing_badge_url: Option<String>,
+    /// Dynamic album-color 4pt resting equalizer GIF URL for paused state.
+    #[serde(skip)]
+    pub dynamic_paused_badge_url: Option<String>,
+    /// Extracted dominant accent color as `#RRGGBB` hex.
+    #[serde(skip)]
+    pub dominant_color_hex: Option<String>,
 }
 
 impl ArtworkMetadata {

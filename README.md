@@ -5,9 +5,12 @@
 ## Öne Çıkan Özellikler
 
 - **Gerçek "Listening to" Görünümü:** Discord Activity Type `2` (*Listening*) + canlı ilerleme çubuğu (progress bar) + üye listesinde özel görünüm (`Artist` / `Track` / `Apple Music`)
-- **Hareketli "Dinliyor" Equalizer GIF Rozeti:**
-  - Şarkı çalarken albüm kapağının köşesinde canlı hareketli ses dalgası GIF animasyonu oynar (`apple`, `neon`, `emerald`, `mono` veya `none`)
-  - Şarkı duraklatıldığında otomatik olarak zarif Pause rozetine döner
+- **Şarkının Rengine Uyum Sağlayan Dinamik Equalizer Animasyonu (`dynamic`):**
+  - Her şarkının albüm kapağından baskın rengi (`dominantColor`) çıkarır ve 4 çubuklu, merkeze sabitlenmiş simetrik açılıp kapanan (`12 / 15 / 11 / 14 pt`, 20 FPS, farklı periyotlu doğal dalga) equalizer GIF'ini o şarkının renginde anında üretir
+  - Duraklatıldığında 4 çubuk `4 pt` sabit durağan haline iner
+  - Renk kovaları diske önbelleklendiği için ömür boyu en fazla ~30 renk yüklenir (neredeyse sıfır internet tüketimi)
+  - İsteğe bağlı sabit temalar: `apple-logo` (Apple Music ikonu), `apple`, `neon`, `emerald`, `mono`, `none`
+  - Spotify'daki gibi başlıkta da her zaman küçük Apple Music ikonu görmek için [apple-music.png](assets/badges/apple-music.png) görselini Discord Developer Portal → **App Icon** olarak 1 kez yüklemeniz yeterlidir
 - **Özel Metin Şablonları (`--details-format`, `--state-format`, `--album-format`):**
   - Discord'daki tüm metin satırlarını `{title}`, `{artist}`, `{album}`, `{year}`, `{genre}`, `{explicit}`, `{duration}`, `{state_icon}` değişkenleriyle istediğin gibi biçimlendir
 - **Dışarıdan Eklenen Şarkılar & Özel Kapaklar (Custom Artwork):**
@@ -123,8 +126,8 @@ apple-music-rpc config set --status-display artist
 # Albüm yılı/türü veya explicit (🅴) rozetini aç/kapa
 apple-music-rpc config set --show-album-metadata true --show-explicit-badge true
 
-# Hareketli equalizer rozet teması: apple | neon | emerald | mono | none
-apple-music-rpc config set --badge-theme apple
+# Hareketli equalizer rozet teması: dynamic (şarkı rengine göre) | apple-logo | apple | neon | emerald | mono | none
+apple-music-rpc config set --badge-theme dynamic
 
 # Özel metin şablonları
 apple-music-rpc config set --details-format "♫ {title}{explicit}" --state-format "{artist} • {duration}"

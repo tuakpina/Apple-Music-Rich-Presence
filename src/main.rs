@@ -7,6 +7,7 @@ mod player;
 mod service;
 mod stats;
 mod ui;
+mod visualizer;
 
 use anyhow::{bail, Result};
 use artwork::ArtworkResolver;
@@ -170,6 +171,8 @@ impl From<CliSecondButton> for SecondButtonMode {
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
 enum CliBadgeTheme {
+    Dynamic,
+    AppleLogo,
     Apple,
     Neon,
     Emerald,
@@ -180,6 +183,8 @@ enum CliBadgeTheme {
 impl From<CliBadgeTheme> for BadgeTheme {
     fn from(value: CliBadgeTheme) -> Self {
         match value {
+            CliBadgeTheme::Dynamic => BadgeTheme::Dynamic,
+            CliBadgeTheme::AppleLogo => BadgeTheme::AppleLogo,
             CliBadgeTheme::Apple => BadgeTheme::Apple,
             CliBadgeTheme::Neon => BadgeTheme::Neon,
             CliBadgeTheme::Emerald => BadgeTheme::Emerald,
@@ -282,20 +287,29 @@ fn run_interactive_setup() -> Result<Config> {
         _ => SecondButtonMode::Songlink,
     };
 
-    println!("\nAnimated 'Listening' equalizer badge theme (corner of album cover):");
-    println!("  1) Apple Music Red/Pink GIF [Default]");
-    println!("  2) Neon Purple/Cyan GIF");
-    println!("  3) Emerald Green GIF");
-    println!("  4) Minimal White GIF");
-    println!("  5) None");
-    let badge_choice = prompt_line("Choose [1-5, Enter=1]: ")?;
+    println!("\nAnimated 'Listening' badge theme (corner of album cover):");
+    println!("  1) Dynamic Album-Color Equalizer GIF (adapts color to each song!) [Default]");
+    println!("  2) Apple Music Logo");
+    println!("  3) Apple Music Red/Pink Equalizer GIF");
+    println!("  4) Neon Purple/Cyan Equalizer GIF");
+    println!("  5) Emerald Green Equalizer GIF");
+    println!("  6) Minimal White Equalizer GIF");
+    println!("  7) None");
+    let badge_choice = prompt_line("Choose [1-7, Enter=1]: ")?;
     cfg.badge_theme = match badge_choice.as_str() {
-        "2" => BadgeTheme::Neon,
-        "3" => BadgeTheme::Emerald,
-        "4" => BadgeTheme::Mono,
-        "5" => BadgeTheme::None,
-        _ => BadgeTheme::Apple,
+        "2" => BadgeTheme::AppleLogo,
+        "3" => BadgeTheme::Apple,
+        "4" => BadgeTheme::Neon,
+        "5" => BadgeTheme::Emerald,
+        "6" => BadgeTheme::Mono,
+        "7" => BadgeTheme::None,
+        _ => BadgeTheme::Dynamic,
     };
+
+    println!("\nTip: Upload 'assets/badges/apple-music.png' as your App Icon in Discord Developer Portal");
+    println!(
+        "     so the small Apple Music icon always appears in the header (just like Spotify)!"
+    );
 
     let saved_path = cfg.save()?;
     println!("\nSaved config to {}", saved_path.display());

@@ -63,11 +63,13 @@ pub struct Config {
     pub track_stats: bool,
 
     /// Animated "Listening" small badge theme shown on the corner of album art:
-    /// - "apple"   -> Apple Music crimson/pink animated equalizer GIF (default)
-    /// - "neon"    -> Purple/cyan animated neon equalizer GIF
-    /// - "emerald" -> Emerald green animated equalizer GIF
-    /// - "mono"    -> Minimal white animated equalizer GIF
-    /// - "none"    -> Disabled
+    /// - "dynamic"    -> 4-bar symmetric equalizer GIF colored dynamically from each song's album cover (default)
+    /// - "apple-logo" -> Crisp Apple Music logo badge
+    /// - "apple"      -> Apple Music crimson/pink animated equalizer GIF
+    /// - "neon"       -> Purple/cyan animated neon equalizer GIF
+    /// - "emerald"    -> Emerald green animated equalizer GIF
+    /// - "mono"       -> Minimal white animated equalizer GIF
+    /// - "none"       -> Disabled
     pub badge_theme: BadgeTheme,
 
     /// Custom template for Discord line 1 (details).
@@ -127,8 +129,10 @@ const BADGE_BASE_URL: &str =
     "https://raw.githubusercontent.com/tuakpina/Apple-Music-Rich-Presence/main/assets/badges";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum BadgeTheme {
+    Dynamic,
+    AppleLogo,
     Apple,
     Neon,
     Emerald,
@@ -139,7 +143,8 @@ pub enum BadgeTheme {
 impl BadgeTheme {
     pub fn playing_badge_url(self) -> Option<String> {
         let file = match self {
-            BadgeTheme::Apple => "eq-apple.gif",
+            BadgeTheme::Dynamic | BadgeTheme::Apple => "eq-apple.gif",
+            BadgeTheme::AppleLogo => "apple-music.png",
             BadgeTheme::Neon => "eq-neon.gif",
             BadgeTheme::Emerald => "eq-emerald.gif",
             BadgeTheme::Mono => "eq-mono.gif",
@@ -151,6 +156,7 @@ impl BadgeTheme {
     pub fn paused_badge_url(self) -> Option<String> {
         match self {
             BadgeTheme::None => None,
+            BadgeTheme::AppleLogo => Some(format!("{BADGE_BASE_URL}/apple-music.png")),
             _ => Some(format!("{BADGE_BASE_URL}/paused.png")),
         }
     }
@@ -173,7 +179,7 @@ impl Default for Config {
             show_explicit_badge: true,
             show_paused_badge: true,
             track_stats: true,
-            badge_theme: BadgeTheme::Apple,
+            badge_theme: BadgeTheme::Dynamic,
             details_format: "{title}{explicit}".to_string(),
             state_format: "{artist}".to_string(),
             album_format: "{album}{year_paren}{genre_bullet}".to_string(),

@@ -94,6 +94,16 @@ pub fn print_now_playing_card(
                 if let Some(art) = &meta.artwork_url {
                     println!("  {DIM}Artwork:{RESET} {art}");
                 }
+                if let Some(hex) = &meta.dominant_color_hex {
+                    println!("  {DIM}Accent:{RESET}  {hex}");
+                }
+                if let Some(badge) = meta
+                    .dynamic_playing_badge_url
+                    .as_deref()
+                    .or(meta.dynamic_paused_badge_url.as_deref())
+                {
+                    println!("  {DIM}Badge:{RESET}   {badge}");
+                }
             }
         }
     }
