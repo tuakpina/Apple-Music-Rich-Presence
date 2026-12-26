@@ -1,4 +1,4 @@
-use crate::artwork::ArtworkResolver;
+use crate::artwork::{hash_artwork_bytes, ArtworkResolver};
 use crate::config::Config;
 use crate::discord::DiscordIpcClient;
 use crate::models::{PlaybackState, TrackInfo};
@@ -12,22 +12,29 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 const SEEK_DRIFT_THRESHOLD_SECS: f64 = 4.0;
+const ARTWORK_RECHECK_INTERVAL: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Clone)]
 struct PublishedState {
     identity_key: String,
+    artwork_hash: Option<String>,
     playback_state: PlaybackState,
     position_secs: f64,
     published_at: Instant,
 }
 
 impl PublishedState {
-    fn needs_update(&self, track: &TrackInfo) -> bool {
+    fn needs_update(&self, track: &TrackInfo, new_artwork_hash: Option<&str>) -> bool {
         if self.identity_key != track.identity_key() {
             return true;
         }
         if self.playback_state != track.state {
             return true;
+        }
+        if let Some(hash) = new_artwork_hash {
+            if self.artwork_hash.as_deref() != Some(hash) {
+                return true;
+            }
         }
         if track.state == PlaybackState::Playing {
             let expected_pos = self.position_secs + self.published_at.elapsed().as_secs_f64();
@@ -54,6 +61,7 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
     let mut stats = StatsTracker::load();
     let mut last_published: Option<PublishedState> = None;
     let mut last_recorded_key: Option<String> = None;
+    let mut last_artwork_check: Option<Instant> = None;
     let mut paused_since: Option<Instant> = None;
     let mut reconnect_backoff_secs: u64 = 2;
     let mut next_reconnect_at = Instant::now();
@@ -65,6 +73,7 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
         backend = player.backend_name(),
         poll_secs = poll_secs,
         second_button = ?config.second_button,
+        prefer_local_artwork = config.prefer_local_artwork,
         "Apple Music Rich Presence started"
     );
 
@@ -124,6 +133,7 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
                     }
                 }
                 last_published = None;
+                last_artwork_check = None;
             }
             sleep_interruptible(poll_interval, &running);
             continue;
@@ -140,6 +150,7 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
                     info!("Connected to Discord desktop client");
                     reconnect_backoff_secs = 2;
                     last_published = None;
+                    last_artwork_check = None;
                 }
                 Err(err) => {
                     debug!(
@@ -157,13 +168,51 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
         }
 
         if let Some(track) = track_opt {
+            let is_new_track = last_published
+                .as_ref()
+                .map(|p| p.identity_key != track.identity_key())
+                .unwrap_or(true);
+
+            let due_for_art_recheck = last_artwork_check
+                .map(|t| t.elapsed() >= ARTWORK_RECHECK_INTERVAL)
+                .unwrap_or(true);
+
+            // Inspect local artwork bytes on track changes or periodically to detect
+            // live cover edits made by the user in Apple Music.
+            let mut local_bytes: Option<Vec<u8>> = None;
+            let mut checked_hash: Option<String> = None;
+
+            if config.upload_local_artwork && (is_new_track || due_for_art_recheck) {
+                last_artwork_check = Some(Instant::now());
+                match player.current_artwork_bytes() {
+                    Ok(Some(bytes)) => {
+                        checked_hash = Some(hash_artwork_bytes(&bytes));
+                        local_bytes = Some(bytes);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        debug!(error = %err, "Failed to inspect local track artwork");
+                    }
+                }
+            }
+
             let needs_push = match &last_published {
                 None => true,
-                Some(prev) => prev.needs_update(&track),
+                Some(prev) => prev.needs_update(&track, checked_hash.as_deref()),
             };
 
             if needs_push {
-                let art_meta = artwork.resolve(&track, config.fetch_artwork);
+                // If an update was triggered by seek/pause between recheck intervals,
+                // read local artwork bytes so the exact cover stays intact.
+                if config.upload_local_artwork && local_bytes.is_none() {
+                    if let Ok(Some(bytes)) = player.current_artwork_bytes() {
+                        checked_hash = Some(hash_artwork_bytes(&bytes));
+                        local_bytes = Some(bytes);
+                    }
+                }
+
+                let art_meta = artwork.resolve_with_local(&track, local_bytes.as_deref(), &config);
+
                 match discord.set_activity(&track, &art_meta, &config) {
                     Ok(()) => {
                         info!(
@@ -171,10 +220,14 @@ pub fn run_daemon(config: Config, client_id: String) -> Result<()> {
                             artist = %track.artist,
                             album = %track.album,
                             state = ?track.state,
+                            custom_art = local_bytes.is_some(),
                             "Updated Discord Rich Presence"
                         );
                         last_published = Some(PublishedState {
                             identity_key: track.identity_key(),
+                            artwork_hash: checked_hash.or_else(|| {
+                                last_published.as_ref().and_then(|p| p.artwork_hash.clone())
+                            }),
                             playback_state: track.state,
                             position_secs: track.position_secs,
                             published_at: Instant::now(),

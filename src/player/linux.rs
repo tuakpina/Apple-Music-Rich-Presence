@@ -2,15 +2,19 @@ use crate::models::{PlaybackState, TrackInfo};
 use crate::player::MediaPlayer;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
 const MPRIS_PREFIX: &str = "org.mpris.MediaPlayer2.";
 const KNOWN_PLAYERS: &[&str] = &["cider", "apple-music", "applemusic", "apple_music"];
+const MAX_ARTWORK_BYTES: usize = 15 * 1024 * 1024;
 
 pub struct LinuxPlayer {
     conn: Option<Connection>,
     extra_sources: Vec<String>,
+    last_local_art_path: Option<PathBuf>,
 }
 
 impl LinuxPlayer {
@@ -21,6 +25,7 @@ impl LinuxPlayer {
                 .into_iter()
                 .map(|s| s.to_lowercase())
                 .collect(),
+            last_local_art_path: None,
         }
     }
 
@@ -44,7 +49,11 @@ impl LinuxPlayer {
             .any(|p| !p.is_empty() && lower.contains(p))
     }
 
-    fn inspect_mpris_player(&self, conn: &Connection, bus_name: &str) -> Result<Option<TrackInfo>> {
+    fn inspect_mpris_player(
+        &self,
+        conn: &Connection,
+        bus_name: &str,
+    ) -> Result<Option<(TrackInfo, Option<PathBuf>)>> {
         let proxy = Proxy::new(
             conn,
             bus_name,
@@ -96,25 +105,32 @@ impl LinuxPlayer {
         let position_us: i64 = proxy.get_property("Position").unwrap_or(0);
         let position_secs = (position_us.max(0) as f64) / 1_000_000.0;
 
-        let artwork_url = extract_string(&metadata, "mpris:artUrl")
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+        let raw_art_url = extract_string(&metadata, "mpris:artUrl");
+        let artwork_url = raw_art_url
+            .as_ref()
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+            .cloned();
+        let local_art_path = raw_art_url.as_deref().and_then(parse_file_url_path);
 
         let clean_track_url = track_url.filter(|u| u.starts_with("https://music.apple.com"));
 
-        Ok(Some(TrackInfo {
-            title: title.trim().to_string(),
-            artist: artist.trim().to_string(),
-            album: album.trim().to_string(),
-            duration_secs,
-            position_secs,
-            state,
-            artwork_url,
-            track_url: clean_track_url,
-            source: format!(
-                "Linux MPRIS ({})",
-                bus_name.trim_start_matches(MPRIS_PREFIX)
-            ),
-        }))
+        Ok(Some((
+            TrackInfo {
+                title: title.trim().to_string(),
+                artist: artist.trim().to_string(),
+                album: album.trim().to_string(),
+                duration_secs,
+                position_secs,
+                state,
+                artwork_url,
+                track_url: clean_track_url,
+                source: format!(
+                    "Linux MPRIS ({})",
+                    bus_name.trim_start_matches(MPRIS_PREFIX)
+                ),
+            },
+            local_art_path,
+        )))
     }
 }
 
@@ -147,21 +163,57 @@ impl MediaPlayer for LinuxPlayer {
             }
         };
 
-        let mut paused_fallback: Option<TrackInfo> = None;
+        let mut paused_fallback: Option<(TrackInfo, Option<PathBuf>)> = None;
 
         for name in names.into_iter().filter(|n| n.starts_with(MPRIS_PREFIX)) {
-            if let Ok(Some(track)) = self.inspect_mpris_player(&conn, &name) {
+            if let Ok(Some((track, local_art))) = self.inspect_mpris_player(&conn, &name) {
                 if track.state == PlaybackState::Playing {
+                    self.last_local_art_path = local_art;
                     return Ok(Some(track));
                 }
                 if paused_fallback.is_none() {
-                    paused_fallback = Some(track);
+                    paused_fallback = Some((track, local_art));
                 }
             }
         }
 
-        Ok(paused_fallback)
+        if let Some((track, local_art)) = paused_fallback {
+            self.last_local_art_path = local_art;
+            return Ok(Some(track));
+        }
+
+        self.last_local_art_path = None;
+        Ok(None)
     }
+
+    fn current_artwork_bytes(&mut self) -> Result<Option<Vec<u8>>> {
+        let Some(path) = &self.last_local_art_path else {
+            return Ok(None);
+        };
+        let bytes = fs::read(path).ok();
+        Ok(bytes.filter(|b| !b.is_empty() && b.len() <= MAX_ARTWORK_BYTES))
+    }
+}
+
+fn parse_file_url_path(url: &str) -> Option<PathBuf> {
+    let stripped = url.strip_prefix("file://")?;
+    let mut bytes = Vec::with_capacity(stripped.len());
+    let raw = stripped.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let Ok(hex) = std::str::from_utf8(&raw[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    bytes.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8(bytes).ok().map(PathBuf::from)
 }
 
 fn extract_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {

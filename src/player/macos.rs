@@ -2,7 +2,34 @@ use crate::models::{PlaybackState, TrackInfo};
 use crate::player::MediaPlayer;
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use std::fs;
 use std::process::Command;
+
+const MAX_ARTWORK_BYTES: usize = 15 * 1024 * 1024;
+
+/// AppleScript that extracts the exact embedded/custom artwork bytes of `current track`.
+const APPLESCRIPT_EXPORT_ARTWORK: &str = r#"
+on run argv
+  set outPath to item 1 of argv
+  tell application "Music"
+    if not running then return "none"
+    try
+      if (count of artworks of current track) < 1 then return "none"
+      set rawBytes to raw data of artwork 1 of current track
+      set f to open for access POSIX file outPath with write permission
+      set eof of f to 0
+      write rawBytes to f
+      close access f
+      return "ok"
+    on error
+      try
+        close access POSIX file outPath
+      end try
+      return "none"
+    end try
+  end tell
+end run
+"#;
 
 /// JXA script that queries `Music.app` safely without launching it if closed.
 const JXA_QUERY_SCRIPT: &str = r#"
@@ -116,5 +143,32 @@ impl MediaPlayer for MacOsPlayer {
             track_url: None,
             source: self.backend_name().to_string(),
         }))
+    }
+
+    fn current_artwork_bytes(&mut self) -> Result<Option<Vec<u8>>> {
+        let tmp_path =
+            std::env::temp_dir().join(format!("apple-music-rpc-art-{}.bin", std::process::id()));
+        let path_str = tmp_path.to_string_lossy().to_string();
+
+        let output = Command::new("osascript")
+            .args(["-e", APPLESCRIPT_EXPORT_ARTWORK, "--", &path_str])
+            .output()
+            .context("Failed to execute osascript to extract Apple Music artwork")?;
+
+        if !output.status.success() {
+            let _ = fs::remove_file(&tmp_path);
+            return Ok(None);
+        }
+
+        let status_text = String::from_utf8_lossy(&output.stdout);
+        if status_text.trim() != "ok" {
+            let _ = fs::remove_file(&tmp_path);
+            return Ok(None);
+        }
+
+        let bytes = fs::read(&tmp_path).ok();
+        let _ = fs::remove_file(&tmp_path);
+
+        Ok(bytes.filter(|b| !b.is_empty() && b.len() <= MAX_ARTWORK_BYTES))
     }
 }

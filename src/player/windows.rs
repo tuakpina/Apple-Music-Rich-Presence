@@ -2,10 +2,15 @@ use crate::models::{PlaybackState, TrackInfo};
 use crate::player::{normalize_artist_album, MediaPlayer};
 use anyhow::{Context, Result};
 use std::time::{SystemTime, UNIX_EPOCH};
+use windows::core::Interface;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use windows::Storage::Streams::{DataReader, IInputStream};
+
+const MAX_ARTWORK_BYTES: usize = 15 * 1024 * 1024;
 
 /// 100-nanosecond intervals between 1601-01-01 (Windows epoch) and 1970-01-01 (Unix epoch).
 const WINDOWS_TO_UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
@@ -165,4 +170,69 @@ impl MediaPlayer for WindowsPlayer {
 
         Ok(paused_fallback)
     }
+
+    fn current_artwork_bytes(&mut self) -> Result<Option<Vec<u8>>> {
+        let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+            .context("Failed to request Windows SMTC session manager")?
+            .get()
+            .context("Failed to obtain Windows SMTC session manager")?;
+
+        let sessions = manager
+            .GetSessions()
+            .context("Failed to enumerate Windows SMTC sessions")?;
+
+        let mut paused_bytes: Option<Vec<u8>> = None;
+
+        for session in sessions {
+            let app_id = match session.SourceAppUserModelId() {
+                Ok(id) => id.to_string(),
+                Err(_) => continue,
+            };
+            if !self.matches_source(&app_id) {
+                continue;
+            }
+            let status = match session.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if status != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                && status != GlobalSystemMediaTransportControlsSessionPlaybackStatus::Paused
+            {
+                continue;
+            }
+            if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
+                if let Some(bytes) = read_thumbnail_bytes(&props) {
+                    if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing {
+                        return Ok(Some(bytes));
+                    }
+                    if paused_bytes.is_none() {
+                        paused_bytes = Some(bytes);
+                    }
+                }
+            }
+        }
+
+        Ok(paused_bytes)
+    }
+}
+
+fn read_thumbnail_bytes(
+    media_props: &GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<Vec<u8>> {
+    let thumb_ref = media_props.Thumbnail().ok()?;
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let size = usize::try_from(stream.Size().ok()?).ok()?;
+    if size == 0 || size > MAX_ARTWORK_BYTES {
+        return None;
+    }
+    let input_stream: IInputStream = stream.cast().ok()?;
+    let reader = DataReader::CreateDataReader(&input_stream).ok()?;
+    reader
+        .LoadAsync(u32::try_from(size).ok()?)
+        .ok()?
+        .get()
+        .ok()?;
+    let mut buf = vec![0u8; size];
+    reader.ReadBytes(&mut buf).ok()?;
+    Some(buf)
 }

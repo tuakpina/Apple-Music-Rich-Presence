@@ -103,6 +103,10 @@ enum ConfigAction {
         #[arg(long)]
         fetch_artwork: Option<bool>,
         #[arg(long)]
+        prefer_local_artwork: Option<bool>,
+        #[arg(long)]
+        upload_local_artwork: Option<bool>,
+        #[arg(long)]
         show_album_metadata: Option<bool>,
         #[arg(long)]
         show_explicit_badge: Option<bool>,
@@ -332,8 +336,13 @@ fn main() -> Result<()> {
 
             let art = match (&track, no_artwork) {
                 (Some(t), false) => {
+                    let local_bytes = if cfg.upload_local_artwork {
+                        player.current_artwork_bytes().ok().flatten()
+                    } else {
+                        None
+                    };
                     let mut resolver = ArtworkResolver::new();
-                    Some(resolver.resolve(t, true))
+                    Some(resolver.resolve_with_local(t, local_bytes.as_deref(), &cfg))
                 }
                 _ => None,
             };
@@ -380,6 +389,8 @@ fn main() -> Result<()> {
                 show_button,
                 second_button,
                 fetch_artwork,
+                prefer_local_artwork,
+                upload_local_artwork,
                 show_album_metadata,
                 show_explicit_badge,
                 show_paused_badge,
@@ -416,6 +427,12 @@ fn main() -> Result<()> {
                 }
                 if let Some(v) = fetch_artwork {
                     cfg.fetch_artwork = v;
+                }
+                if let Some(v) = prefer_local_artwork {
+                    cfg.prefer_local_artwork = v;
+                }
+                if let Some(v) = upload_local_artwork {
+                    cfg.upload_local_artwork = v;
                 }
                 if let Some(v) = show_album_metadata {
                     cfg.show_album_metadata = v;

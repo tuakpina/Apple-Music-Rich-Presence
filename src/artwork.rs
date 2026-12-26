@@ -1,16 +1,18 @@
 use crate::config::Config;
 use crate::models::{ArtworkMetadata, TrackInfo};
-use reqwest::blocking::Client;
+use reqwest::blocking::{multipart, Client};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 const CACHE_HIT_TTL_SECS: u64 = 30 * 24 * 3600; // 30 days
 const CACHE_MISS_TTL_SECS: u64 = 6 * 3600; // 6 hours
 const MAX_CACHE_ENTRIES: usize = 2000;
+const MIN_ITUNES_MATCH_SCORE: i32 = 65;
 
 #[derive(Debug, Deserialize)]
 struct ItunesSearchResponse {
@@ -37,21 +39,34 @@ struct ItunesSong {
 
 pub struct ArtworkResolver {
     client: Client,
+    upload_client: Client,
     cache_path: Option<PathBuf>,
+    local_cache_path: Option<PathBuf>,
     cache: HashMap<String, ArtworkMetadata>,
+    /// Maps SHA-256 hex digest of local/custom artwork bytes -> hosted HTTPS URL.
+    local_uploads: HashMap<String, String>,
 }
 
 impl ArtworkResolver {
     pub fn new() -> Self {
+        let user_agent = concat!("apple-music-rpc/", env!("CARGO_PKG_VERSION"));
         let client = Client::builder()
             .timeout(Duration::from_secs(6))
-            .user_agent(concat!("apple-music-rpc/", env!("CARGO_PKG_VERSION")))
+            .user_agent(user_agent)
             .build()
             .expect("failed to construct HTTP client");
 
-        let cache_path = Config::cache_dir()
-            .ok()
-            .map(|dir| dir.join("artwork_cache_v2.json"));
+        let upload_client = Client::builder()
+            .timeout(Duration::from_secs(20))
+            .user_agent(user_agent)
+            .build()
+            .expect("failed to construct upload HTTP client");
+
+        let cache_dir = Config::cache_dir().ok();
+        let cache_path = cache_dir.as_ref().map(|d| d.join("artwork_cache_v2.json"));
+        let local_cache_path = cache_dir
+            .as_ref()
+            .map(|d| d.join("local_artwork_cache.json"));
 
         let cache = cache_path
             .as_ref()
@@ -59,14 +74,47 @@ impl ArtworkResolver {
             .and_then(|raw| serde_json::from_str::<HashMap<String, ArtworkMetadata>>(&raw).ok())
             .unwrap_or_default();
 
+        let local_uploads = local_cache_path
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+            .unwrap_or_default();
+
         Self {
             client,
+            upload_client,
             cache_path,
+            local_cache_path,
             cache,
+            local_uploads,
         }
     }
 
-    pub fn resolve(&mut self, track: &TrackInfo, enabled: bool) -> ArtworkMetadata {
+    /// Resolve full artwork & metadata, prioritizing the user's exact local/custom artwork
+    /// from Apple Music when available and enabled.
+    pub fn resolve_with_local(
+        &mut self,
+        track: &TrackInfo,
+        local_bytes: Option<&[u8]>,
+        config: &Config,
+    ) -> ArtworkMetadata {
+        let mut meta = self.resolve_itunes(track, config.fetch_artwork);
+
+        if let Some(bytes) = local_bytes {
+            let should_use_local = config.upload_local_artwork
+                && (config.prefer_local_artwork || meta.artwork_url.is_none());
+
+            if should_use_local {
+                if let Some(hosted_url) = self.resolve_or_upload_local(bytes) {
+                    meta.artwork_url = Some(hosted_url);
+                }
+            }
+        }
+
+        meta
+    }
+
+    fn resolve_itunes(&mut self, track: &TrackInfo, enabled: bool) -> ArtworkMetadata {
         if !enabled {
             return ArtworkMetadata {
                 artwork_url: track.artwork_url.clone(),
@@ -115,6 +163,98 @@ impl ArtworkResolver {
             genre: fetched.genre,
             is_explicit: fetched.is_explicit,
             fetched_at_unix: fetched.fetched_at_unix,
+        }
+    }
+
+    fn resolve_or_upload_local(&mut self, bytes: &[u8]) -> Option<String> {
+        let hash = hash_artwork_bytes(bytes);
+        if let Some(existing) = self.local_uploads.get(&hash) {
+            debug!(hash = %&hash[..12], url = %existing, "Using cached uploaded custom artwork");
+            return Some(existing.clone());
+        }
+
+        let (ext, mime) = detect_image_format(bytes);
+        let filename = format!("cover.{ext}");
+        info!(
+            hash = %&hash[..12],
+            size_kb = bytes.len() / 1024,
+            format = ext,
+            "Uploading local/custom Apple Music artwork for Discord"
+        );
+
+        let uploaded = self
+            .upload_to_catbox(bytes, &filename, mime)
+            .or_else(|| self.upload_to_litterbox(bytes, &filename, mime));
+
+        if let Some(url) = uploaded {
+            info!(url = %url, "Uploaded custom artwork successfully");
+            self.local_uploads.insert(hash, url.clone());
+            self.persist_local_cache();
+            return Some(url);
+        }
+
+        warn!("Failed to upload local/custom artwork to image hosts");
+        None
+    }
+
+    fn upload_to_catbox(&self, bytes: &[u8], filename: &str, mime: &str) -> Option<String> {
+        let part = multipart::Part::bytes(bytes.to_vec())
+            .file_name(filename.to_string())
+            .mime_str(mime)
+            .ok()?;
+        let form = multipart::Form::new()
+            .text("reqtype", "fileupload")
+            .part("fileToUpload", part);
+
+        let resp = self
+            .upload_client
+            .post("https://catbox.moe/user/api.php")
+            .multipart(form)
+            .send()
+            .ok()?;
+
+        if !resp.status().is_success() {
+            debug!(status = %resp.status(), "catbox.moe upload returned non-success status");
+            return None;
+        }
+
+        let body = resp.text().ok()?;
+        let trimmed = body.trim();
+        if trimmed.starts_with("https://") {
+            Some(trimmed.to_string())
+        } else {
+            debug!(response = %trimmed, "Unexpected catbox.moe upload response");
+            None
+        }
+    }
+
+    fn upload_to_litterbox(&self, bytes: &[u8], filename: &str, mime: &str) -> Option<String> {
+        let part = multipart::Part::bytes(bytes.to_vec())
+            .file_name(filename.to_string())
+            .mime_str(mime)
+            .ok()?;
+        let form = multipart::Form::new()
+            .text("reqtype", "fileupload")
+            .text("time", "72h")
+            .part("fileToUpload", part);
+
+        let resp = self
+            .upload_client
+            .post("https://litterbox.catbox.moe/resources/internals/api.php")
+            .multipart(form)
+            .send()
+            .ok()?;
+
+        if !resp.status().is_success() {
+            return None;
+        }
+
+        let body = resp.text().ok()?;
+        let trimmed = body.trim();
+        if trimmed.starts_with("https://") {
+            Some(trimmed.to_string())
+        } else {
+            None
         }
     }
 
@@ -233,48 +373,90 @@ impl ArtworkResolver {
             let _ = fs::write(path, json);
         }
     }
+
+    fn persist_local_cache(&self) {
+        let Some(path) = &self.local_cache_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&self.local_uploads) {
+            let _ = fs::write(path, json);
+        }
+    }
 }
 
-fn pick_best_match<'a>(track: &TrackInfo, candidates: &'a [ItunesSong]) -> Option<&'a ItunesSong> {
+pub fn hash_artwork_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    hex
+}
+
+pub fn detect_image_format(bytes: &[u8]) -> (&'static str, &'static str) {
+    if bytes.starts_with(b"\x89PNG\r\n\x1A\n") {
+        ("png", "image/png")
+    } else if bytes.starts_with(b"\xFF\xD8\xFF") {
+        ("jpg", "image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        ("webp", "image/webp")
+    } else if bytes.starts_with(b"GIF8") {
+        ("gif", "image/gif")
+    } else {
+        ("jpg", "image/jpeg")
+    }
+}
+
+fn score_itunes_candidate(track: &TrackInfo, song: &ItunesSong) -> i32 {
     let want_title = normalize_text(&track.title);
     let want_artist = normalize_text(&track.artist);
     let want_album = normalize_text(&track.album);
 
-    candidates.iter().max_by_key(|song| {
-        let mut score: i32 = 0;
-        let t = normalize_text(&song.track_name);
-        let a = normalize_text(&song.artist_name);
-        let alb = normalize_text(&song.collection_name);
+    let mut score: i32 = 0;
+    let t = normalize_text(&song.track_name);
+    let a = normalize_text(&song.artist_name);
+    let alb = normalize_text(&song.collection_name);
 
-        if !want_title.is_empty() {
-            if t == want_title {
-                score += 50;
-            } else if t.contains(&want_title) || want_title.contains(&t) {
-                score += 25;
-            }
+    if !want_title.is_empty() {
+        if t == want_title {
+            score += 50;
+        } else if t.contains(&want_title) || want_title.contains(&t) {
+            score += 25;
         }
+    }
 
-        if !want_artist.is_empty() {
-            if a == want_artist {
-                score += 40;
-            } else if a.contains(&want_artist) || want_artist.contains(&a) {
-                score += 20;
-            }
+    if !want_artist.is_empty() {
+        if a == want_artist {
+            score += 40;
+        } else if a.contains(&want_artist) || want_artist.contains(&a) {
+            score += 20;
         }
+    }
 
-        if !want_album.is_empty() {
-            if alb == want_album {
-                score += 30;
-            } else if alb.contains(&want_album) || want_album.contains(&alb) {
-                score += 15;
-            }
+    if !want_album.is_empty() {
+        if alb == want_album {
+            score += 30;
+        } else if alb.contains(&want_album) || want_album.contains(&alb) {
+            score += 15;
         }
+    }
 
-        if song.artwork_url100.is_some() {
-            score += 5;
-        }
-        score
-    })
+    if song.artwork_url100.is_some() {
+        score += 5;
+    }
+    score
+}
+
+fn pick_best_match<'a>(track: &TrackInfo, candidates: &'a [ItunesSong]) -> Option<&'a ItunesSong> {
+    candidates
+        .iter()
+        .map(|song| (song, score_itunes_candidate(track, song)))
+        .filter(|(_, score)| *score >= MIN_ITUNES_MATCH_SCORE)
+        .max_by_key(|(_, score)| *score)
+        .map(|(song, _)| song)
 }
 
 pub fn upgrade_artwork_url(url: &str) -> String {
@@ -337,6 +519,51 @@ mod tests {
             upgrade_artwork_url(input),
             "https://is1-ssl.mzstatic.com/image/thumb/Music/600x600bb.jpg"
         );
+    }
+
+    #[test]
+    fn detects_jpeg_and_png_magic_bytes() {
+        assert_eq!(
+            detect_image_format(b"\x89PNG\r\n\x1A\nrest"),
+            ("png", "image/png")
+        );
+        assert_eq!(
+            detect_image_format(b"\xFF\xD8\xFF\xE0rest"),
+            ("jpg", "image/jpeg")
+        );
+        assert_eq!(
+            detect_image_format(b"RIFF1234WEBPrest"),
+            ("webp", "image/webp")
+        );
+    }
+
+    #[test]
+    fn rejects_unrelated_itunes_match_for_custom_local_track() {
+        let custom_track = TrackInfo {
+            title: "My Custom Local Demo v3".into(),
+            artist: "Bedroom Producer".into(),
+            album: "Unreleased".into(),
+            duration_secs: 180.0,
+            position_secs: 10.0,
+            state: PlaybackState::Playing,
+            artwork_url: None,
+            track_url: None,
+            source: "test".into(),
+        };
+
+        let unrelated = vec![ItunesSong {
+            track_name: "Demo".into(),
+            artist_name: "Completely Different Artist".into(),
+            collection_name: "Other Album".into(),
+            artwork_url100: Some("https://example.com/wrong/100x100bb.jpg".into()),
+            track_view_url: Some("https://music.apple.com/wrong".into()),
+            artist_view_url: None,
+            release_date: None,
+            primary_genre_name: None,
+            track_explicitness: None,
+        }];
+
+        assert!(pick_best_match(&custom_track, &unrelated).is_none());
     }
 
     #[test]

@@ -43,6 +43,13 @@ pub struct Config {
     /// Fetch high-resolution album artwork & metadata via the iTunes Search API.
     pub fetch_artwork: bool,
 
+    /// Prefer the exact artwork embedded/customized in Apple Music over iTunes catalog artwork.
+    /// Ensures externally imported songs and user-edited covers show the exact photo you set.
+    pub prefer_local_artwork: bool,
+
+    /// Upload local/custom artwork once (cached by SHA-256 hash) so Discord can display it.
+    pub upload_local_artwork: bool,
+
     /// Enrich album hover text with release year and genre (e.g. "Born to Die (2012) • Alternative").
     pub show_album_metadata: bool,
 
@@ -109,6 +116,8 @@ impl Default for Config {
             second_button: SecondButtonMode::Songlink,
             show_timestamps: true,
             fetch_artwork: true,
+            prefer_local_artwork: true,
+            upload_local_artwork: true,
             show_album_metadata: true,
             show_explicit_badge: true,
             show_paused_badge: true,

@@ -5,6 +5,10 @@
 ## Öne Çıkan Özellikler
 
 - **Gerçek "Listening to" Görünümü:** Discord Activity Type `2` (*Listening*) + canlı ilerleme çubuğu (progress bar) + üye listesinde özel görünüm (`Artist` / `Track` / `Apple Music`)
+- **Dışarıdan Eklenen Şarkılar & Özel Kapaklar (Custom Artwork):**
+  - Apple Music'e kendi eklediğin MP3/M4A dosyalarının veya **sonradan adını/kapağını değiştirdiğin** şarkıların **birebir kendi kapağını ve ismini** gösterir
+  - Kapak görseli doğrudan Apple Music'ten (`Music.app` / Windows SMTC / Linux MPRIS) çekilir, SHA-256 ile önbelleklenir (her görsel yalnızca 1 kez yüklenir) ve çalarken kapağı değiştirirsen canlı olarak güncellenir
+  - Yanlış iTunes eşleşmesini önleyen güven eşiği sayesinde özel şarkılarda alakasız kapak/link çıkmaz
 - **Zenginleştirilmiş Albüm Kartı:**
   - iTunes Search API ile `600x600` yüksek çözünürlüklü albüm kapağı ve yerel önbellek (`artwork_cache.json`)
   - Albüm kapağının üzerine gelince **Albüm (Çıkış Yılı) • Müzik Türü** gösterimi (ör. `Born to Die (2012) • Alternative`)
@@ -113,4 +117,7 @@ apple-music-rpc config set --status-display artist
 
 # Albüm yılı/türü veya explicit (🅴) rozetini aç/kapa
 apple-music-rpc config set --show-album-metadata true --show-explicit-badge true
+
+# Özel/yerel kapak önceliği ve yüklemesi (varsayılan: ikisi de true)
+apple-music-rpc config set --prefer-local-artwork true --upload-local-artwork true
 ```

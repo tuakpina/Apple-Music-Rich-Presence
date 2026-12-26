@@ -16,6 +16,12 @@ pub trait MediaPlayer {
     /// Returns the currently playing or paused track, or `Ok(None)` if Apple Music
     /// is closed, idle, or stopped.
     fn current_track(&mut self) -> Result<Option<TrackInfo>>;
+
+    /// Extracts raw embedded/custom artwork image bytes (JPEG/PNG/WEBP) for the current track.
+    /// Used so externally imported songs and user-edited cover art appear accurately on Discord.
+    fn current_artwork_bytes(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
 }
 
 /// Construct the appropriate platform media player adapter.
