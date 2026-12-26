@@ -156,9 +156,7 @@ pub fn run_ui_server(port: Option<u16>, open_in_browser: bool) -> Result<()> {
                         // but stopped, start it cleanly.
                         let mut live_applied = false;
                         if let Ok(info) = service::status_info() {
-                            if info.running {
-                                live_applied = true;
-                            } else if info.installed && service::restart().is_ok() {
+                            if info.running || (info.installed && service::restart().is_ok()) {
                                 live_applied = true;
                             }
                         }
