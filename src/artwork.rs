@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::models::{ArtworkMetadata, TrackInfo};
 use reqwest::blocking::{multipart, Client};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
@@ -11,8 +11,16 @@ use tracing::{debug, info, warn};
 
 const CACHE_HIT_TTL_SECS: u64 = 30 * 24 * 3600; // 30 days
 const CACHE_MISS_TTL_SECS: u64 = 6 * 3600; // 6 hours
+/// litterbox.catbox.moe retains files for 72h; refresh after 60h so images never expire.
+const LOCAL_UPLOAD_TTL_SECS: u64 = 60 * 3600;
 const MAX_CACHE_ENTRIES: usize = 2000;
 const MIN_ITUNES_MATCH_SCORE: i32 = 65;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LocalUploadEntry {
+    url: String,
+    uploaded_at_unix: u64,
+}
 
 #[derive(Debug, Deserialize)]
 struct ItunesSearchResponse {
@@ -43,8 +51,8 @@ pub struct ArtworkResolver {
     cache_path: Option<PathBuf>,
     local_cache_path: Option<PathBuf>,
     cache: HashMap<String, ArtworkMetadata>,
-    /// Maps SHA-256 hex digest of local/custom artwork bytes -> hosted HTTPS URL.
-    local_uploads: HashMap<String, String>,
+    /// Maps SHA-256 hex digest of local/custom artwork bytes -> hosted HTTPS URL + timestamp.
+    local_uploads: HashMap<String, LocalUploadEntry>,
 }
 
 impl ArtworkResolver {
@@ -66,7 +74,7 @@ impl ArtworkResolver {
         let cache_path = cache_dir.as_ref().map(|d| d.join("artwork_cache_v2.json"));
         let local_cache_path = cache_dir
             .as_ref()
-            .map(|d| d.join("local_artwork_cache.json"));
+            .map(|d| d.join("local_artwork_cache_v2.json"));
 
         let cache = cache_path
             .as_ref()
@@ -77,7 +85,7 @@ impl ArtworkResolver {
         let local_uploads = local_cache_path
             .as_ref()
             .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+            .and_then(|raw| serde_json::from_str::<HashMap<String, LocalUploadEntry>>(&raw).ok())
             .unwrap_or_default();
 
         Self {
@@ -168,9 +176,13 @@ impl ArtworkResolver {
 
     fn resolve_or_upload_local(&mut self, bytes: &[u8]) -> Option<String> {
         let hash = hash_artwork_bytes(bytes);
+        let now = now_unix();
+
         if let Some(existing) = self.local_uploads.get(&hash) {
-            debug!(hash = %&hash[..12], url = %existing, "Using cached uploaded custom artwork");
-            return Some(existing.clone());
+            if now.saturating_sub(existing.uploaded_at_unix) < LOCAL_UPLOAD_TTL_SECS {
+                debug!(hash = %&hash[..12], url = %existing.url, "Using cached uploaded custom artwork");
+                return Some(existing.url.clone());
+            }
         }
 
         let (ext, mime) = detect_image_format(bytes);
@@ -182,50 +194,23 @@ impl ArtworkResolver {
             "Uploading local/custom Apple Music artwork for Discord"
         );
 
-        let uploaded = self
-            .upload_to_catbox(bytes, &filename, mime)
-            .or_else(|| self.upload_to_litterbox(bytes, &filename, mime));
-
-        if let Some(url) = uploaded {
+        // Use litterbox.catbox.moe (72h retention) which is verified HTTP 200 on Discord's
+        // media.discordapp.net external proxy (unlike files.catbox.moe which returns 502).
+        if let Some(url) = self.upload_to_litterbox(bytes, &filename, mime) {
             info!(url = %url, "Uploaded custom artwork successfully");
-            self.local_uploads.insert(hash, url.clone());
+            self.local_uploads.insert(
+                hash,
+                LocalUploadEntry {
+                    url: url.clone(),
+                    uploaded_at_unix: now,
+                },
+            );
             self.persist_local_cache();
             return Some(url);
         }
 
-        warn!("Failed to upload local/custom artwork to image hosts");
+        warn!("Failed to upload local/custom artwork to image host");
         None
-    }
-
-    fn upload_to_catbox(&self, bytes: &[u8], filename: &str, mime: &str) -> Option<String> {
-        let part = multipart::Part::bytes(bytes.to_vec())
-            .file_name(filename.to_string())
-            .mime_str(mime)
-            .ok()?;
-        let form = multipart::Form::new()
-            .text("reqtype", "fileupload")
-            .part("fileToUpload", part);
-
-        let resp = self
-            .upload_client
-            .post("https://catbox.moe/user/api.php")
-            .multipart(form)
-            .send()
-            .ok()?;
-
-        if !resp.status().is_success() {
-            debug!(status = %resp.status(), "catbox.moe upload returned non-success status");
-            return None;
-        }
-
-        let body = resp.text().ok()?;
-        let trimmed = body.trim();
-        if trimmed.starts_with("https://") {
-            Some(trimmed.to_string())
-        } else {
-            debug!(response = %trimmed, "Unexpected catbox.moe upload response");
-            None
-        }
     }
 
     fn upload_to_litterbox(&self, bytes: &[u8], filename: &str, mime: &str) -> Option<String> {
@@ -246,6 +231,7 @@ impl ArtworkResolver {
             .ok()?;
 
         if !resp.status().is_success() {
+            debug!(status = %resp.status(), "litterbox upload returned non-success status");
             return None;
         }
 
@@ -254,6 +240,7 @@ impl ArtworkResolver {
         if trimmed.starts_with("https://") {
             Some(trimmed.to_string())
         } else {
+            debug!(response = %trimmed, "Unexpected litterbox upload response");
             None
         }
     }

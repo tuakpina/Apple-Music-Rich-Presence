@@ -73,7 +73,11 @@ case ":$PATH:" in
 esac
 
 echo ""
-if [ "${AMRP_NO_SETUP:-0}" != "1" ] && [ -r /dev/tty ]; then
+# If background service is already installed, reinstall/restart it so the new binary takes effect immediately.
+if "${TARGET_DIR}/${BIN_NAME}" service status 2>/dev/null | grep -q "(installed)"; then
+  echo "Restarting existing background service with updated binary..."
+  "${TARGET_DIR}/${BIN_NAME}" service install
+elif [ "${AMRP_NO_SETUP:-0}" != "1" ] && [ -r /dev/tty ]; then
   echo "Launching quick setup..."
   "${TARGET_DIR}/${BIN_NAME}" setup < /dev/tty
 else
